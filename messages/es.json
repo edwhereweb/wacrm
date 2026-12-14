@@ -2199,7 +2199,14 @@
       "newKeyTitle": "Nueva clave de API",
       "newKeyDesc": "Nómbrala según la integración que la usará y concede solo los alcances que necesite.",
       "done": "Listo",
-      "networkError": "No se pudo conectar con el servidor"
+      "networkError": "No se pudo conectar con el servidor",
+      "editScopes": "Editar permisos",
+      "editTitle": "Permisos de \"{name}\"",
+      "editDesc": "Elige qué puede hacer esta clave. La clave no cambia, así que lo que la usa sigue funcionando con los nuevos permisos.",
+      "save": "Guardar",
+      "saving": "Guardando…",
+      "editSuccess": "Permisos de \"{name}\" actualizados",
+      "editFailed": "No se pudieron actualizar los permisos"
     },
     "deals": {
       "title": "Negocios y moneda",
@@ -2858,7 +2865,8 @@
         "nameRequired": "El nombre es obligatorio",
         "nameTooLong": "El nombre debe tener {max} caracteres o menos",
         "scopesInvalid": "Los alcances deben ser una lista de alcances válidos",
-        "createFailed": "Error al crear la clave de API"
+        "createFailed": "Error al crear la clave de API",
+        "updateFailed": "No se pudo actualizar la clave de API"
       },
       "invitations": {
         "revokeFailed": "Error al revocar la invitación",
