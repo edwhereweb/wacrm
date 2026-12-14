@@ -20,6 +20,7 @@ import {
 } from '@/lib/whatsapp/webhook-signature'
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
+import { recordAdReferral, type MetaReferral } from '@/lib/whatsapp/ad-referral'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
@@ -104,6 +105,8 @@ interface WhatsAppMessage {
   button?: { text?: string; payload?: string }
   /** Present when the customer swipe-replies to one of our messages. */
   context?: { id: string }
+  /** Present on the first message of a chat started from a Click-to-WhatsApp ad or post. */
+  referral?: MetaReferral
 }
 
 /** One entry of a failed status's `errors` array, as Meta sends it. */
@@ -642,6 +645,17 @@ async function processMessage(
   )
   if (!convResult) return
   const conversation = convResult.conversation
+
+  // Ad attribution before any automation runs, so automations can already filter on the
+  // `from-ad` / `ad:<id>` tags. Awaited: we're inside `after()` (see the dispatch note below).
+  if (message.referral) {
+    await recordAdReferral(supabaseAdmin(), {
+      accountId,
+      configOwnerUserId,
+      contactId: contactRecord.id,
+      referral: message.referral,
+    })
+  }
 
   // Emit conversation.created as soon as the thread is opened — BEFORE
   // the reaction short-circuit below — so a conversation first opened by
