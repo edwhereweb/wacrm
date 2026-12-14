@@ -39,13 +39,17 @@ jobs:
 
       - name: Run automations cron
         run: |
-          curl -fsS --max-time 120 --retry 2 --retry-delay 5 \
+          code=$(curl -sS --max-time 120 -o /tmp/out.txt -w '%{http_code}' \
             -H "x-cron-secret: $CRON_SECRET" \
-            "${APP_URL%/}/api/automations/cron"
+            "${APP_URL%/}/api/automations/cron")
+          echo "HTTP $code"; cat /tmp/out.txt; echo
+          [ "$code" = "200" ]
 
       - name: Run flows cron
         if: ${{ !cancelled() }}
         run: |
-          curl -fsS --max-time 120 --retry 2 --retry-delay 5 \
+          code=$(curl -sS --max-time 120 -o /tmp/out.txt -w '%{http_code}' \
             -H "x-cron-secret: $CRON_SECRET" \
-            "${APP_URL%/}/api/flows/cron"
+            "${APP_URL%/}/api/flows/cron")
+          echo "HTTP $code"; cat /tmp/out.txt; echo
+          [ "$code" = "200" ]
