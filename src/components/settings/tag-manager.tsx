@@ -206,7 +206,7 @@ export function TagManager() {
                   if (e.key === 'Enter') handleCreate();
                 }}
                 disabled={saving}
-                maxLength={40}
+                maxLength={100}
                 className="min-w-[180px] flex-1"
               />
               <div className="flex gap-1.5">
