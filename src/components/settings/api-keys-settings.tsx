@@ -17,7 +17,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Copy, KeyRound, Loader2, Plus, Trash2 } from 'lucide-react';
+import { Copy, KeyRound, Loader2, Pencil, Plus, Trash2 } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -38,6 +38,7 @@ import { useAuth } from '@/hooks/use-auth';
 import {
   API_SCOPES,
   SCOPE_DESCRIPTIONS,
+  isApiScope,
   type ApiScope,
 } from '@/lib/api-keys/scopes';
 import { useTranslations } from 'next-intl';
@@ -77,6 +78,7 @@ export function ApiKeysSettings() {
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ApiKey | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -138,12 +140,14 @@ export function ApiKeysSettings() {
     <section className="animate-in fade-in-50 space-y-6 duration-200">
       <SettingsPanelHead
         title={t('title')}
-        description={
-          t.rich('description', {
-            apiCode: (chunks: React.ReactNode) => <code className="text-xs">{chunks}</code>,
-            headerCode: (chunks: React.ReactNode) => <code className="text-xs">{chunks}</code>
-          })
-        }
+        description={t.rich('description', {
+          apiCode: (chunks: React.ReactNode) => (
+            <code className="text-xs">{chunks}</code>
+          ),
+          headerCode: (chunks: React.ReactNode) => (
+            <code className="text-xs">{chunks}</code>
+          ),
+        })}
         action={
           <RequireRole min="admin">
             <Button onClick={() => setCreateOpen(true)}>
@@ -243,20 +247,31 @@ export function ApiKeysSettings() {
 
                     {status === 'active' && (
                       <RequireRole min="admin">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => handleRevoke(k)}
-                          disabled={revoking === k.id}
-                          className="self-start border-red-500/40 bg-red-500/10 text-red-300 hover:border-red-500/60 hover:bg-red-500/20 hover:text-red-200 sm:self-auto"
-                        >
-                          {revoking === k.id ? (
-                            <Loader2 className="size-4 animate-spin" />
-                          ) : (
-                            <Trash2 className="size-4" />
-                          )}
-                          {t('revoke')}
-                        </Button>
+                        <div className="flex gap-2 self-start sm:self-auto">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setEditing(k)}
+                            className="border-border text-muted-foreground hover:bg-muted"
+                          >
+                            <Pencil className="size-4" />
+                            {t('editScopes')}
+                          </Button>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleRevoke(k)}
+                            disabled={revoking === k.id}
+                            className="border-red-500/40 bg-red-500/10 text-red-300 hover:border-red-500/60 hover:bg-red-500/20 hover:text-red-200"
+                          >
+                            {revoking === k.id ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="size-4" />
+                            )}
+                            {t('revoke')}
+                          </Button>
+                        </div>
                       </RequireRole>
                     )}
                   </li>
@@ -271,6 +286,17 @@ export function ApiKeysSettings() {
         open={createOpen}
         onOpenChange={setCreateOpen}
         onCreated={load}
+      />
+      <EditScopesDialog
+        apiKey={editing}
+        onOpenChange={(open) => {
+          if (!open) setEditing(null);
+        }}
+        onSaved={(updated) =>
+          setKeys((prev) =>
+            prev.map((k) => (k.id === updated.id ? updated : k))
+          )
+        }
       />
     </section>
   );
@@ -368,7 +394,9 @@ function CreateKeyDialog({
             </DialogHeader>
 
             <div className="space-y-1.5">
-              <Label className="text-muted-foreground">{t('apiKeyLabel')}</Label>
+              <Label className="text-muted-foreground">
+                {t('apiKeyLabel')}
+              </Label>
               <div className="flex gap-2">
                 <Input
                   readOnly
@@ -420,31 +448,10 @@ function CreateKeyDialog({
               </div>
 
               <div className="space-y-2">
-                <Label className="text-muted-foreground">{t('scopesLabel')}</Label>
-                <div className="border-border space-y-2 rounded-md border p-3">
-                  {API_SCOPES.map((scope) => (
-                    <label
-                      key={scope}
-                      className="flex cursor-pointer items-start gap-2.5"
-                    >
-                      <Checkbox
-                        checked={scopes.includes(scope)}
-                        onCheckedChange={(checked) =>
-                          toggleScope(scope, checked === true)
-                        }
-                        className="mt-0.5"
-                      />
-                      <span className="min-w-0">
-                        <span className="text-foreground block font-mono text-xs">
-                          {scope}
-                        </span>
-                        <span className="text-muted-foreground block text-xs">
-                          {SCOPE_DESCRIPTIONS[scope]}
-                        </span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
+                <Label className="text-muted-foreground">
+                  {t('scopesLabel')}
+                </Label>
+                <ScopeCheckboxes selected={scopes} onToggle={toggleScope} />
                 <p className="text-muted-foreground text-xs">
                   {t.rich('scopesHint', {
                     code: (chunks: React.ReactNode) => (
@@ -479,6 +486,137 @@ function CreateKeyDialog({
             </DialogFooter>
           </>
         )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ------------------------------------------------------------
+// Scope picker — shared by create and edit.
+// ------------------------------------------------------------
+
+function ScopeCheckboxes({
+  selected,
+  onToggle,
+}: {
+  selected: ApiScope[];
+  onToggle: (scope: ApiScope, checked: boolean) => void;
+}) {
+  return (
+    <div className="border-border space-y-2 rounded-md border p-3">
+      {API_SCOPES.map((scope) => (
+        <label key={scope} className="flex cursor-pointer items-start gap-2.5">
+          <Checkbox
+            checked={selected.includes(scope)}
+            onCheckedChange={(checked) => onToggle(scope, checked === true)}
+            className="mt-0.5"
+          />
+          <span className="min-w-0">
+            <span className="text-foreground block font-mono text-xs">
+              {scope}
+            </span>
+            <span className="text-muted-foreground block text-xs">
+              {SCOPE_DESCRIPTIONS[scope]}
+            </span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------
+// Edit dialog — change an active key's scopes. The key itself is
+// unchanged, so integrations using it keep working with the new
+// permissions from their next request.
+// ------------------------------------------------------------
+
+function EditScopesDialog({
+  apiKey,
+  onOpenChange,
+  onSaved,
+}: {
+  apiKey: ApiKey | null;
+  onOpenChange: (open: boolean) => void;
+  onSaved: (key: ApiKey) => void;
+}) {
+  const t = useTranslations('Settings.apiKeys');
+  const [scopes, setScopes] = useState<ApiScope[]>([]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (apiKey) {
+      setScopes(apiKey.scopes.filter((s): s is ApiScope => isApiScope(s)));
+    }
+  }, [apiKey]);
+
+  function toggleScope(scope: ApiScope, checked: boolean) {
+    setScopes((prev) =>
+      checked ? [...prev, scope] : prev.filter((s) => s !== scope)
+    );
+  }
+
+  async function handleSave() {
+    if (!apiKey) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/account/api-keys/${apiKey.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scopes }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(payload.error || t('editFailed'));
+        return;
+      }
+      toast.success(t('editSuccess', { name: apiKey.name }));
+      onSaved(payload.key as ApiKey);
+      onOpenChange(false);
+    } catch (err) {
+      console.error('[ApiKeysSettings] edit scopes error:', err);
+      toast.error(t('networkError'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Dialog open={apiKey !== null} onOpenChange={onOpenChange}>
+      <DialogContent className="border-border bg-popover sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle className="text-popover-foreground">
+            {t('editTitle', { name: apiKey?.name ?? '' })}
+          </DialogTitle>
+          <DialogDescription className="text-muted-foreground">
+            {t('editDesc')}
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2">
+          <Label className="text-muted-foreground">{t('scopesLabel')}</Label>
+          <ScopeCheckboxes selected={scopes} onToggle={toggleScope} />
+        </div>
+
+        <DialogFooter>
+          <Button
+            variant="outline"
+            onClick={() => onOpenChange(false)}
+            className="border-border text-muted-foreground hover:bg-muted"
+          >
+            {t('cancel')}
+          </Button>
+          <Button onClick={handleSave} disabled={saving}>
+            {saving ? (
+              <>
+                <Loader2 className="size-4 animate-spin" />
+                {t('saving')}
+              </>
+            ) : (
+              t('save')
+            )}
+          </Button>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );

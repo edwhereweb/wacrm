@@ -2199,7 +2199,14 @@
       "newKeyTitle": "New API key",
       "newKeyDesc": "Name it after the integration that will use it, and grant only the scopes it needs.",
       "done": "Done",
-      "networkError": "Could not reach the server"
+      "networkError": "Could not reach the server",
+      "editScopes": "Edit permissions",
+      "editTitle": "Permissions for \"{name}\"",
+      "editDesc": "Pick what this key may do. The key itself doesn't change, so anything using it keeps working with the new permissions.",
+      "save": "Save",
+      "saving": "Saving…",
+      "editSuccess": "Updated permissions for \"{name}\"",
+      "editFailed": "Failed to update permissions"
     },
     "deals": {
       "title": "Deals & currency",
@@ -2858,7 +2865,8 @@
         "nameRequired": "'name' is required",
         "nameTooLong": "Name must be {max} characters or fewer",
         "scopesInvalid": "'scopes' must be an array of known scope strings",
-        "createFailed": "Failed to create API key"
+        "createFailed": "Failed to create API key",
+        "updateFailed": "Failed to update API key"
       },
       "invitations": {
         "revokeFailed": "Failed to revoke invitation",

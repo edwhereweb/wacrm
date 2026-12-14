@@ -2199,7 +2199,14 @@
       "newKeyTitle": "Nova chave de API",
       "newKeyDesc": "Nomeie-a conforme a integração que vai usá-la e conceda apenas os escopos necessários.",
       "done": "Concluído",
-      "networkError": "Não foi possível conectar ao servidor"
+      "networkError": "Não foi possível conectar ao servidor",
+      "editScopes": "Editar permissões",
+      "editTitle": "Permissões de \"{name}\"",
+      "editDesc": "Escolha o que esta chave pode fazer. A chave não muda, então o que a usa continua funcionando com as novas permissões.",
+      "save": "Salvar",
+      "saving": "Salvando…",
+      "editSuccess": "Permissões de \"{name}\" atualizadas",
+      "editFailed": "Falha ao atualizar as permissões"
     },
     "deals": {
       "title": "Negócios e moeda",
@@ -2858,7 +2865,8 @@
         "nameRequired": "O nome é obrigatório",
         "nameTooLong": "O nome deve ter no máximo {max} caracteres",
         "scopesInvalid": "Os escopos devem ser uma lista de escopos válidos",
-        "createFailed": "Falha ao criar a chave de API"
+        "createFailed": "Falha ao criar a chave de API",
+        "updateFailed": "Falha ao atualizar a chave de API"
       },
       "invitations": {
         "revokeFailed": "Falha ao revogar o convite",
