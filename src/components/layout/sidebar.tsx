@@ -22,6 +22,7 @@ import {
   User,
   UserCog,
   Users,
+  Wallet,
   UsersRound,
   Workflow,
   X,
@@ -99,6 +100,7 @@ const navItems: NavItem[] = [
   { href: "/broadcasts", labelKey: "broadcasts", icon: Radio },
   { href: "/automations", labelKey: "automations", icon: Zap },
   { href: "/flows", labelKey: "flows", icon: Workflow, beta: true },
+  { href: "/payments", labelKey: "payments", icon: Wallet },
   { href: "/agents", labelKey: "aiAgents", icon: Bot },
 ];
 
