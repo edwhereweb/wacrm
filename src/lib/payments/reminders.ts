@@ -26,9 +26,11 @@ import {
   type ReminderKind,
 } from '@/lib/payments/schedule';
 import {
-  sendPaymentTemplate,
+  sendPaymentNotice,
   type PaymentTemplateKey,
 } from '@/lib/payments/notify';
+import { ensureCardLink } from '@/lib/payments/card-link';
+import { channelForPhone, DEFAULT_DIAL_CODES } from '@/lib/payments/region';
 import {
   LmsAccessError,
   suspendPlanAccess,
@@ -53,6 +55,13 @@ interface ContactRow {
   id: string;
   name: string | null;
   phone: string | null;
+  email: string | null;
+}
+
+interface AccountSettings {
+  grace: number | null;
+  dialCodes: string[];
+  businessName: string;
 }
 
 interface PlanEmbed {
@@ -70,8 +79,10 @@ interface InstallmentRow {
   id: string;
   account_id: string;
   plan_id: string;
+  seq: number;
   amount: number | string;
   due_date: string;
+  razorpay_link_url: string | null;
   plan: PlanEmbed | PlanEmbed[] | null;
 }
 
@@ -173,19 +184,34 @@ export async function runReminderCycle(
   // Per-account default grace.
   const { data: settingsRows } = await db
     .from('payment_settings')
-    .select('account_id, grace_days');
-  const accountGrace = new Map<string, number>(
-    (settingsRows ?? []).map((s) => [s.account_id as string, s.grace_days as number])
+    .select('account_id, grace_days, whatsapp_dial_codes, business_name');
+  const accountSettings = new Map<string, AccountSettings>(
+    (settingsRows ?? []).map((s) => [
+      s.account_id as string,
+      {
+        grace: s.grace_days as number,
+        dialCodes: (s.whatsapp_dial_codes as string[] | null)?.length
+          ? (s.whatsapp_dial_codes as string[])
+          : DEFAULT_DIAL_CODES,
+        businessName: (s.business_name as string | null) || 'Edwhere Learning',
+      },
+    ])
   );
+  const settingsFor = (accountId: string): AccountSettings =>
+    accountSettings.get(accountId) ?? {
+      grace: null,
+      dialCodes: DEFAULT_DIAL_CODES,
+      businessName: 'Edwhere Learning',
+    };
 
   // Window: 2 days ahead … (max grace 3 + 1 suspend day) behind.
   const { data: installments, error } = await db
     .from('payment_installments')
     .select(
-      `id, account_id, plan_id, amount, due_date,
+      `id, account_id, plan_id, seq, amount, due_date, razorpay_link_url,
        plan:student_payment_plans!inner(
          id, account_id, status, grace_days, class_start_date, access_suspended_at,
-         contact:contacts(id, name, phone),
+         contact:contacts(id, name, phone, email),
          course:payment_courses(title, currency)
        )`
     )
@@ -202,7 +228,7 @@ export async function runReminderCycle(
     const plan = one(inst.plan);
     if (!plan || plan.status !== 'active') continue;
     const grace = clampGraceDays(
-      plan.grace_days ?? accountGrace.get(inst.account_id) ?? null
+      plan.grace_days ?? settingsFor(inst.account_id).grace
     );
     const kind = reminderKindFor(inst.due_date, today, grace);
     if (!kind) continue;
@@ -261,19 +287,40 @@ export async function runReminderCycle(
     if (!claim) continue;
 
     try {
-      const sent = await sendPaymentTemplate(db, {
+      const cfg = settingsFor(inst.account_id);
+      const name = contact.name?.trim() || 'there';
+      const courseTitle = course?.title ?? 'your course';
+      const amount = formatAmount(Number(inst.amount), course?.currency ?? 'INR');
+      const dueDate = formatDisplayDate(inst.due_date);
+      // Email students can't scan a UPI QR: give them an online pay link.
+      const payUrl =
+        channelForPhone(contact.phone, cfg.dialCodes) === 'email'
+          ? await ensureCardLink(db, {
+              installmentId: inst.id,
+              accountId: inst.account_id,
+              seq: inst.seq,
+              amount: Number(inst.amount),
+              currency: course?.currency ?? 'INR',
+              courseTitle,
+              customerName: contact.name,
+              customerPhone: contact.phone,
+              existingUrl: inst.razorpay_link_url,
+            }).catch(() => null)
+          : null;
+      const sent = await sendPaymentNotice(db, {
         accountId: inst.account_id,
         phone: contact.phone,
         contactName: contact.name,
         template: templateKey,
-        bodyParams: [
-          contact.name?.trim() || 'there',
-          course?.title ?? 'your course',
-          formatAmount(Number(inst.amount), course?.currency ?? 'INR'),
-          formatDisplayDate(inst.due_date),
-        ],
+        bodyParams: [name, courseTitle, amount, dueDate],
+        email: contact.email,
+        dialCodes: cfg.dialCodes,
+        emailContext: { name, course: courseTitle, amount, dueDate, payUrl, businessName: cfg.businessName },
       });
-      await settle(db, claim.id, { status: 'sent', message_id: sent.messageId });
+      await db
+        .from('payment_events')
+        .update({ status: 'sent', message_id: sent.messageId, detail: { channel: sent.channel } })
+        .eq('id', claim.id);
       summary.sent++;
     } catch (err) {
       await settle(db, claim.id, {
@@ -284,7 +331,7 @@ export async function runReminderCycle(
     }
   }
 
-  await sendClassStartReminders(db, today, summary);
+  await sendClassStartReminders(db, today, summary, settingsFor);
   return summary;
 }
 
@@ -292,13 +339,14 @@ export async function runReminderCycle(
 async function sendClassStartReminders(
   db: SupabaseClient,
   today: string,
-  summary: CycleSummary
+  summary: CycleSummary,
+  settingsFor: (accountId: string) => AccountSettings
 ) {
   const { data: plans, error } = await db
     .from('student_payment_plans')
     .select(
       `id, account_id, class_start_date,
-       contact:contacts(id, name, phone),
+       contact:contacts(id, name, phone, email),
        course:payment_courses(title, currency)`
     )
     .eq('status', 'active')
@@ -329,18 +377,24 @@ async function sendClassStartReminders(
     });
     if (!claim) continue;
     try {
-      const sent = await sendPaymentTemplate(db, {
+      const cfg = settingsFor(plan.account_id);
+      const name = contact.name?.trim() || 'there';
+      const courseTitle = course?.title ?? 'your course';
+      const startDate = formatDisplayDate(plan.class_start_date);
+      const sent = await sendPaymentNotice(db, {
         accountId: plan.account_id,
         phone: contact.phone,
         contactName: contact.name,
         template: 'class_start',
-        bodyParams: [
-          contact.name?.trim() || 'there',
-          course?.title ?? 'your course',
-          formatDisplayDate(plan.class_start_date),
-        ],
+        bodyParams: [name, courseTitle, startDate],
+        email: contact.email,
+        dialCodes: cfg.dialCodes,
+        emailContext: { name, course: courseTitle, amount: '', startDate, businessName: cfg.businessName },
       });
-      await settle(db, claim.id, { status: 'sent', message_id: sent.messageId });
+      await db
+        .from('payment_events')
+        .update({ status: 'sent', message_id: sent.messageId, detail: { channel: sent.channel } })
+        .eq('id', claim.id);
       summary.classStart++;
     } catch (err) {
       await settle(db, claim.id, {

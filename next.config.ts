@@ -77,6 +77,16 @@ const nextConfig: NextConfig = {
   // Docker image can run without node_modules or the Next CLI.
   // Harmless outside Docker: `next start` keeps working as before.
   output: "standalone",
+  // The invoice PDF reads its fonts from disk at runtime; file tracing can't
+  // see that, so ship them with the payments routes.
+  outputFileTracingIncludes: {
+    "/api/payments/*": [
+      "./src/lib/payments/fonts/*.ttf",
+      "./node_modules/harfbuzzjs/dist/*",
+    ],
+  },
+  // HarfBuzz loads its .wasm relative to its own files; keep it out of the bundle.
+  serverExternalPackages: ["harfbuzzjs"],
   experimental: {
     turbopackPluginRuntimeStrategy: "workerThreads",
   },

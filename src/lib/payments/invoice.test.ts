@@ -36,4 +36,46 @@ describe('buildInvoicePdf', () => {
     expect(Buffer.from(bytes.slice(0, 5)).toString()).toBe('%PDF-')
     expect(bytes.length).toBeGreaterThan(1000)
   })
+  it('renders conjunct-heavy Malayalam and a GST invoice without throwing', async () => {
+    const bytes = await buildInvoicePdf({
+      invoiceNumber: 'INV-2612-00002', paidAt: new Date('2026-12-20T05:00:00Z'),
+      seller: { name: 'Edwhere Learning', address: null, taxId: '32ABCDE1234F1Z5' },
+      student: { name: 'ശ്രീജിത്ത് ലക്ഷ്മി', phone: null },
+      course: 'ക്ഷേത്രം സ്വപ്ന', planLabel: 'Full', installmentSeq: 1, installmentCount: 1,
+      amount: 40000, currency: 'INR', planTotal: 40000, paidToDate: 40000,
+      paymentRef: null, paidVia: 'razorpay', gstRate: 18, gstSplit: 'igst',
+    })
+    expect(Buffer.from(bytes.slice(0, 5)).toString()).toBe('%PDF-')
+  })
+})
+
+import { gstBreakdown, splitRuns } from './invoice'
+
+describe('gstBreakdown', () => {
+  it('splits an inclusive amount and the lines add back exactly', () => {
+    const b = gstBreakdown(14000, 18, 'cgst_sgst')
+    expect(b.taxable).toBe(11864.41)
+    expect(b.lines.map((l) => l.label)).toEqual(['CGST @ 9%', 'SGST @ 9%'])
+    expect(Math.round((b.taxable + b.lines.reduce((a, l) => a + l.amount, 0)) * 100)).toBe(1400000)
+  })
+  it('IGST is a single line; rate 0 has no tax lines', () => {
+    expect(gstBreakdown(1180, 18, 'igst')).toEqual({ taxable: 1000, lines: [{ label: 'IGST @ 18%', amount: 180 }] })
+    expect(gstBreakdown(500, 0, 'igst')).toEqual({ taxable: 500, lines: [] })
+  })
+  it('gives the odd paisa to CGST so the total always matches', () => {
+    const b = gstBreakdown(100.01, 5, 'cgst_sgst')
+    const total = b.taxable + b.lines.reduce((a, l) => a + l.amount, 0)
+    expect(Math.round(total * 100)).toBe(10001)
+  })
+})
+
+describe('splitRuns', () => {
+  it('routes Malayalam and ₹ to the Malayalam font and the rest to Latin', () => {
+    expect(splitRuns('ശ്രീ Data ₹5')).toEqual([
+      { text: 'ശ്രീ', script: 'ml' },
+      { text: ' Data ', script: 'latin' },
+      { text: '₹', script: 'ml' },
+      { text: '5', script: 'latin' },
+    ])
+  })
 })

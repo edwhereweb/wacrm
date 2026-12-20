@@ -11,7 +11,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { invoiceUrl } from '@/lib/payments/invoice'
 import { restorePlanAccessIfCurrent } from '@/lib/payments/lms-access'
-import { sendPaymentTemplate } from '@/lib/payments/notify'
+import { loadDialCodes, sendPaymentNotice } from '@/lib/payments/notify'
 import { formatAmount } from '@/lib/payments/schedule'
 
 type One<T> = T | T[] | null
@@ -119,12 +119,12 @@ async function sendConfirmation(
   const { data: plan } = await db
     .from('student_payment_plans')
     .select(
-      'contact:contacts(name, phone), course:payment_courses(title, currency)'
+      'contact:contacts(name, phone, email), course:payment_courses(title, currency)'
     )
     .eq('id', inst.plan_id)
     .maybeSingle()
   const contact = one(
-    plan?.contact as One<{ name: string | null; phone: string | null }>
+    plan?.contact as One<{ name: string | null; phone: string | null; email: string | null }>
   )
   const course = one(plan?.course as One<{ title: string; currency: string }>)
   if (!contact?.phone) return 'skipped'
@@ -148,13 +148,26 @@ async function sendConfirmation(
     formatAmount(Number(inst.amount), course?.currency ?? 'INR'),
     course?.title ?? 'your course',
   ]
+  const url = invoiceNumber ? invoiceUrl(inst.id) : null
+  const [dialCodes, { data: biz }] = await Promise.all([
+    loadDialCodes(db, input.accountId),
+    db.from('payment_settings').select('business_name').eq('account_id', input.accountId).maybeSingle(),
+  ])
   const base = {
     accountId: input.accountId,
     phone: contact.phone,
     contactName: contact.name,
     bodyParams,
+    email: contact.email,
+    dialCodes,
+    emailContext: {
+      name: bodyParams[0],
+      course: bodyParams[2],
+      amount: bodyParams[1],
+      invoiceUrl: url,
+      businessName: (biz?.business_name as string | null) || 'Edwhere Learning',
+    },
   }
-  const url = invoiceNumber ? invoiceUrl(inst.id) : null
 
   let lastError = ''
   // Prefer the invoice template; fall back to the plain confirmation if
@@ -167,14 +180,14 @@ async function sendConfirmation(
     : [{ template: 'paid_confirmation' as const }]
   for (const attempt of attempts) {
     try {
-      const sent = await sendPaymentTemplate(db, { ...base, ...attempt })
+      const sent = await sendPaymentNotice(db, { ...base, ...attempt })
       if (ev) {
         await db
           .from('payment_events')
           .update({
             status: 'sent',
             message_id: sent.messageId,
-            detail: { template: attempt.template },
+            detail: { template: attempt.template, channel: sent.channel },
           })
           .eq('id', ev.id)
       }

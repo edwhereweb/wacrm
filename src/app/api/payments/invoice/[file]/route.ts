@@ -47,7 +47,7 @@ export async function GET(
 
   const [{ data: siblings }, { data: settings }] = await Promise.all([
     db.from('payment_installments').select('amount, status').eq('plan_id', inst.plan_id).neq('status', 'cancelled'),
-    db.from('payment_settings').select('business_name, business_address, business_tax_id').eq('account_id', inst.account_id).maybeSingle(),
+    db.from('payment_settings').select('business_name, business_address, business_tax_id, gst_rate, gst_split').eq('account_id', inst.account_id).maybeSingle(),
   ])
   const all = siblings ?? []
   const paidToDate = all.filter((s) => s.status === 'paid').reduce((a, s) => a + Number(s.amount), 0)
@@ -71,6 +71,8 @@ export async function GET(
     paidToDate,
     paymentRef: (inst.payment_ref as string | null) ?? null,
     paidVia: (inst.paid_via as 'manual' | 'razorpay' | null) ?? null,
+    gstRate: Number(settings?.gst_rate ?? 0),
+    gstSplit: settings?.gst_split === 'cgst_sgst' ? 'cgst_sgst' : 'igst',
   })
   return new Response(Buffer.from(pdf), {
     headers: {

@@ -107,7 +107,40 @@ WACRM uses (Settings → LMS integration). Then apply
 - Auth/scope errors (401/403) are not retried; fix the key and the next day's
   attempt succeeds.
 
+## Phase 4 — better invoices, regions, overview
+
+Apply `073_payments_phase4.sql`. All settings are under *Payments → Courses &
+plans → Invoice, GST & region settings*.
+
+**Invoices.** Now render ₹ and Malayalam text properly (Noto Sans / Noto Sans
+Malayalam in `src/lib/payments/fonts`, shaped with HarfBuzz because fontkit
+garbles common conjuncts such as ശ്രീ and ലക്ഷ്മി). Set a **GST %** and the
+document becomes a *Tax invoice* (when a GSTIN is also set) with SAC 999293
+and CGST+SGST or IGST lines. Prices are treated as **GST-inclusive**; the
+invoice splits the amount into taxable value and tax. The split is
+account-wide (we don't know each student's state), so choose the one that
+fits most of your students — and have your accountant confirm the rate, SAC
+and wording. With GST 0 it stays a plain receipt. Characters neither font can
+draw (e.g. Tamil) print as "?".
+
+**Regions.** Students whose phone starts with one of the *WhatsApp country
+codes* (default `91`) are reminded on WhatsApp; everyone else gets an **email**
+(reminders, class start, card link, confirmation + invoice link). We do not
+fall back to WhatsApp for those students. Email students can't scan a UPI QR,
+so reminder emails include a Razorpay link (created once per installment, if
+Razorpay is configured; otherwise the email asks them to reply). Setup:
+`SMTP_URL` (e.g. `smtps://user:pass@host:465`) and `PAYMENTS_EMAIL_FROM`
+(e.g. `Edwhere <billing@example.com>`). Creating a plan warns when a
+non-WhatsApp student has no email or SMTP is missing; the failed reminders
+show up in `payment_events`.
+
+**Overview.** *Payments → Overview*: collected this month (QR vs Razorpay),
+collection rate for installments due that month, outstanding, overdue,
+suspended students, next-7-days, and totals per course. *Export* downloads the
+month's (or all) installments as CSV (formula-safe). Month boundaries use
+`PAYMENTS_TIMEZONE`.
+
 ## Not yet
 
-Region-based notification, student-chosen payment day, GST breakdown on
-invoices, Malayalam text in the PDF.
+Per-student GST state (place of supply), student-chosen payment day, regional
+SMS/push channels.
