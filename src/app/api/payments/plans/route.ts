@@ -17,6 +17,9 @@ import {
 } from '@/lib/payments/schedule'
 import { invoiceUrl } from '@/lib/payments/invoice'
 import { isRazorpayConfigured } from '@/lib/payments/razorpay'
+import { isEmailConfigured } from '@/lib/payments/email'
+import { loadDialCodes } from '@/lib/payments/notify'
+import { channelForPhone } from '@/lib/payments/region'
 
 /**
  * GET /api/payments/plans?status=active|completed|cancelled|all
@@ -100,7 +103,7 @@ export async function POST(request: Request) {
     }
 
     const [{ data: contact }, { data: course }] = await Promise.all([
-      supabase.from('contacts').select('id, phone').eq('id', body.contact_id).eq('account_id', accountId).maybeSingle(),
+      supabase.from('contacts').select('id, phone, email').eq('id', body.contact_id).eq('account_id', accountId).maybeSingle(),
       supabase.from('payment_courses').select('id').eq('id', body.course_id).eq('account_id', accountId).maybeSingle(),
     ])
     if (!contact) return bad('Contact not found', 404)
@@ -184,7 +187,13 @@ export async function POST(request: Request) {
       actor_id: userId,
       detail: { label, total, count, custom: isCustom },
     })
-    return NextResponse.json({ id: plan.id }, { status: 201 })
+    // Non-WhatsApp regions are reminded by email: warn now, not at the first reminder.
+    const warnings: string[] = []
+    if (channelForPhone(contact.phone, await loadDialCodes(supabase, accountId)) === 'email') {
+      if (!contact.email) warnings.push('This student is outside the WhatsApp regions and has no email on file — reminders cannot be sent.')
+      else if (!isEmailConfigured()) warnings.push('This student will be reminded by email, but email (SMTP) is not configured on the server.')
+    }
+    return NextResponse.json({ id: plan.id, warnings }, { status: 201 })
   } catch (err) {
     return toErrorResponse(err)
   }

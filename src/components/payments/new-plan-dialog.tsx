@@ -77,7 +77,7 @@ export function NewPlanDialog({
   const submit = async () => {
     setBusy(true)
     try {
-      await api('/api/payments/plans', {
+      const created = await api<{ warnings?: string[] }>('/api/payments/plans', {
         method: 'POST',
         json: {
           contact_id: contact!.id,
@@ -92,6 +92,7 @@ export function NewPlanDialog({
         },
       })
       toast.success('Payment plan created')
+      created.warnings?.forEach((w) => toast.warning(w, { duration: 10000 }))
       onOpenChange(false)
       onCreated()
     } catch (e) {

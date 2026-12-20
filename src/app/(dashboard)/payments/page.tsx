@@ -6,11 +6,12 @@ import { Button } from '@/components/ui/button'
 import { useAuth } from '@/hooks/use-auth'
 import { hasMinRole } from '@/lib/auth/roles'
 import { CoursesManager } from '@/components/payments/courses-manager'
+import { PaymentsOverview } from '@/components/payments/payments-overview'
 import { PaymentsTracker } from '@/components/payments/payments-tracker'
 
 export default function PaymentsPage() {
   const { accountRole } = useAuth()
-  const [tab, setTab] = useState<'tracker' | 'courses'>('tracker')
+  const [tab, setTab] = useState<'overview' | 'tracker' | 'courses'>('overview')
   const canManage = !!accountRole && hasMinRole(accountRole, 'admin')
 
   return (
@@ -19,6 +20,9 @@ export default function PaymentsPage() {
         <Wallet className="size-5" />
         <h1 className="text-xl font-semibold">Payments</h1>
         <div className="ml-auto flex gap-2">
+          <Button size="sm" variant={tab === 'overview' ? 'default' : 'outline'} onClick={() => setTab('overview')}>
+            Overview
+          </Button>
           <Button size="sm" variant={tab === 'tracker' ? 'default' : 'outline'} onClick={() => setTab('tracker')}>
             Tracker
           </Button>
@@ -27,7 +31,9 @@ export default function PaymentsPage() {
           </Button>
         </div>
       </div>
-      {tab === 'tracker' ? <PaymentsTracker /> : <CoursesManager canManage={canManage} />}
+      {tab === 'overview' && <PaymentsOverview />}
+      {tab === 'tracker' && <PaymentsTracker />}
+      {tab === 'courses' && <CoursesManager canManage={canManage} />}
     </div>
   )
 }

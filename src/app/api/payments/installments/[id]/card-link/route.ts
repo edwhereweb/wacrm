@@ -2,8 +2,9 @@ import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { bad, isUuid } from '@/lib/payments/api'
-import { sendPaymentTemplate } from '@/lib/payments/notify'
-import { createPaymentLink, isRazorpayConfigured } from '@/lib/payments/razorpay'
+import { ensureCardLink } from '@/lib/payments/card-link'
+import { loadDialCodes, sendPaymentNotice } from '@/lib/payments/notify'
+import { isRazorpayConfigured } from '@/lib/payments/razorpay'
 import { formatAmount } from '@/lib/payments/schedule'
 
 type One<T> = T | T[] | null
@@ -30,14 +31,14 @@ export async function POST(
       .from('payment_installments')
       .select(
         `id, plan_id, seq, amount, due_date, status, razorpay_link_id, razorpay_link_url,
-         plan:student_payment_plans(status, contact:contacts(name, phone), course:payment_courses(title, currency))`,
+         plan:student_payment_plans(status, contact:contacts(name, phone, email), course:payment_courses(title, currency))`,
       )
       .eq('id', id)
       .eq('account_id', accountId)
       .maybeSingle()
     const plan = one(inst?.plan as One<{
       status: string
-      contact: One<{ name: string | null; phone: string | null }>
+      contact: One<{ name: string | null; phone: string | null; email: string | null }>
       course: One<{ title: string; currency: string }>
     }>)
     if (!inst || inst.status !== 'pending' || plan?.status !== 'active') {
@@ -46,42 +47,51 @@ export async function POST(
     const contact = one(plan.contact)
     const course = one(plan.course)
 
-    let url = inst.razorpay_link_url as string | null
-    if (!url) {
-      const link = await createPaymentLink({
-        installmentId: inst.id,
-        accountId,
-        amount: Number(inst.amount),
-        currency: course?.currency ?? 'INR',
-        description: `${course?.title ?? 'Course'} - installment ${inst.seq}`,
-        customerName: contact?.name ?? null,
-        customerPhone: contact?.phone ?? null,
-      })
-      url = link.shortUrl
-      await supabase
-        .from('payment_installments')
-        .update({ razorpay_link_id: link.id, razorpay_link_url: link.shortUrl })
-        .eq('id', id)
-        .is('razorpay_link_id', null)
-    }
+    const admin = supabaseAdmin()
+    const url = await ensureCardLink(admin, {
+      installmentId: inst.id,
+      accountId,
+      seq: inst.seq,
+      amount: Number(inst.amount),
+      currency: course?.currency ?? 'INR',
+      courseTitle: course?.title ?? 'Course',
+      customerName: contact?.name ?? null,
+      customerPhone: contact?.phone ?? null,
+      existingUrl: inst.razorpay_link_url as string | null,
+    })
+    if (!url) return bad('Razorpay is not configured on this server', 503)
 
     let sent = false
     let sendError: string | null = null
+    let channel: string | null = null
     if (contact?.phone) {
       try {
-        await sendPaymentTemplate(supabaseAdmin(), {
+        const name = contact.name?.trim() || 'there'
+        const courseTitle = course?.title ?? 'your course'
+        const amount = formatAmount(Number(inst.amount), course?.currency ?? 'INR')
+        const { data: biz } = await admin
+          .from('payment_settings')
+          .select('business_name')
+          .eq('account_id', accountId)
+          .maybeSingle()
+        const result = await sendPaymentNotice(admin, {
           accountId,
           phone: contact.phone,
           contactName: contact.name,
           template: 'card_link',
-          bodyParams: [
-            contact.name?.trim() || 'there',
-            course?.title ?? 'your course',
-            formatAmount(Number(inst.amount), course?.currency ?? 'INR'),
-            url,
-          ],
+          bodyParams: [name, courseTitle, amount, url],
+          email: contact.email,
+          dialCodes: await loadDialCodes(admin, accountId),
+          emailContext: {
+            name,
+            course: courseTitle,
+            amount,
+            payUrl: url,
+            businessName: (biz?.business_name as string | null) || 'Edwhere Learning',
+          },
         })
         sent = true
+        channel = result.channel
       } catch (err) {
         sendError = err instanceof Error ? err.message : String(err)
       }
@@ -94,9 +104,9 @@ export async function POST(
       due_date: inst.due_date,
       status: 'recorded',
       actor_id: userId,
-      detail: { sent, error: sendError, link_url: url },
+      detail: { sent, channel, error: sendError, link_url: url },
     })
-    return NextResponse.json({ url, sent, error: sendError })
+    return NextResponse.json({ url, sent, channel, error: sendError })
   } catch (err) {
     return toErrorResponse(err)
   }
