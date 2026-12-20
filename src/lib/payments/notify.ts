@@ -12,6 +12,8 @@
 //     Hi {{1}}, we received your payment of {{2}} for {{3}}. Thank you!
 //   class_start_reminder:
 //     Hi {{1}}, your {{2}} class starts on {{3}}. See you there!
+// payment_card_link:  Hi {{1}}, pay your {{2}} installment of {{3}} by card/UPI here: {{4}}
+// payment_invoice:    same body as payment_received, DOCUMENT header (invoice PDF).
 // The QR is a static IMAGE header on the template, so the same QR rides
 // along on every reminder. See docs/payments.md.
 // ============================================================
@@ -28,6 +30,8 @@ export const PAYMENT_TEMPLATES = {
   overdue: 'payment_overdue',
   paid_confirmation: 'payment_received',
   class_start: 'class_start_reminder',
+  card_link: 'payment_card_link',
+  paid_invoice: 'payment_invoice',
 } as const;
 
 export type PaymentTemplateKey = keyof typeof PAYMENT_TEMPLATES;
@@ -48,6 +52,8 @@ export interface PaymentSendInput {
   contactName: string | null;
   template: PaymentTemplateKey;
   bodyParams: string[];
+  /** Per-send media URL for templates with an IMAGE/DOCUMENT header. */
+  headerMediaUrl?: string;
 }
 
 export interface PaymentSendResult {
@@ -70,7 +76,10 @@ export async function sendPaymentTemplate(
     messageType: 'template',
     templateName: PAYMENT_TEMPLATES[input.template],
     templateLanguage: paymentTemplateLanguage(),
-    templateMessageParams: { body: input.bodyParams },
+    templateMessageParams: {
+      body: input.bodyParams,
+      ...(input.headerMediaUrl && { headerMediaUrl: input.headerMediaUrl }),
+    },
   });
   return {
     messageId: result.messageId,

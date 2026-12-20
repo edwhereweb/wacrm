@@ -12,6 +12,7 @@ interface PlanDraft { label: string; count: string; total: string }
 export function CoursesManager({ canManage }: { canManage: boolean }) {
   const [courses, setCourses] = useState<PaymentCourse[] | null>(null)
   const [grace, setGrace] = useState<number>(2)
+  const [biz, setBiz] = useState({ business_name: '', business_address: '', business_tax_id: '' })
   const [title, setTitle] = useState('')
   const [price, setPrice] = useState('')
   const [lmsId, setLmsId] = useState('')
@@ -20,10 +21,11 @@ export function CoursesManager({ canManage }: { canManage: boolean }) {
   const load = useCallback(async () => {
     const [c, s] = await Promise.all([
       api<{ courses: PaymentCourse[] }>('/api/payments/courses'),
-      api<{ grace_days: number }>('/api/payments/settings'),
+      api<{ grace_days: number; business_name: string; business_address: string; business_tax_id: string }>('/api/payments/settings'),
     ])
     setCourses(c.courses)
     setGrace(s.grace_days)
+    setBiz({ business_name: s.business_name, business_address: s.business_address, business_tax_id: s.business_tax_id })
   }, [])
 
   useEffect(() => {
@@ -63,6 +65,15 @@ export function CoursesManager({ canManage }: { canManage: boolean }) {
     }
   }
 
+  const saveBiz = async () => {
+    try {
+      await api('/api/payments/settings', { method: 'PUT', json: biz })
+      toast.success('Invoice details saved')
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed')
+    }
+  }
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-3 rounded-xl border border-border p-4 text-sm">
@@ -77,6 +88,18 @@ export function CoursesManager({ canManage }: { canManage: boolean }) {
         </select>
         <span className="text-muted-foreground">Max 3. Access should be suspended after this.</span>
       </div>
+
+      {canManage && (
+        <div className="space-y-2 rounded-xl border border-border p-4">
+          <div className="text-sm font-medium">Invoice details (printed on the PDF)</div>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input placeholder="Business name" value={biz.business_name} onChange={(e) => setBiz({ ...biz, business_name: e.target.value })} />
+            <Input placeholder="Address" value={biz.business_address} onChange={(e) => setBiz({ ...biz, business_address: e.target.value })} />
+            <Input placeholder="GSTIN / tax id" value={biz.business_tax_id} onChange={(e) => setBiz({ ...biz, business_tax_id: e.target.value })} />
+          </div>
+          <Button size="sm" variant="outline" onClick={saveBiz}>Save invoice details</Button>
+        </div>
+      )}
 
       {(courses ?? []).map((c) => (
         <div key={c.id} className="rounded-xl border border-border p-4">

@@ -46,11 +46,13 @@ export function PaymentsTracker() {
   const [filter, setFilter] = useState<'all' | 'attention'>('all')
   const [action, setAction] = useState<Action | null>(null)
   const [newOpen, setNewOpen] = useState(false)
+  const [rzp, setRzp] = useState(false)
 
   const load = useCallback(async () => {
     try {
-      const d = await api<{ plans: TrackerPlan[] }>(`/api/payments/plans?status=${status}`)
+      const d = await api<{ plans: TrackerPlan[]; razorpay_enabled: boolean }>(`/api/payments/plans?status=${status}`)
       setPlans(d.plans)
+      setRzp(d.razorpay_enabled)
     } catch (e) {
       toast.error(e instanceof Error ? e.message : 'Failed to load')
       setPlans([])
@@ -61,6 +63,22 @@ export function PaymentsTracker() {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load()
   }, [load])
+
+  const sendCardLink = async (installmentId: string) => {
+    try {
+      const r = await api<{ url: string; sent: boolean; error: string | null }>(
+        `/api/payments/installments/${installmentId}/card-link`,
+        { method: 'POST' },
+      )
+      if (r.sent) toast.success('Card payment link sent on WhatsApp')
+      else {
+        await navigator.clipboard?.writeText(r.url).catch(() => {})
+        toast.warning(`Link created (copied) but WhatsApp send failed${r.error ? `: ${r.error}` : ''}`)
+      }
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed')
+    }
+  }
 
   const needsAttention = (p: TrackerPlan) =>
     p.installments.some((i) => ['due_today', 'overdue', 'suspend_due'].includes(i.state))
@@ -124,11 +142,24 @@ export function PaymentsTracker() {
                     <span className="w-24 font-medium">{formatAmount(Number(i.amount), p.course?.currency)}</span>
                     <span className="w-28">{formatDisplayDate(i.due_date)}</span>
                     <Badge variant={STATE_VARIANT[i.state]}>{STATE_LABEL[i.state]}</Badge>
-                    {i.status === 'paid' && i.payment_ref && (
-                      <span className="text-xs text-muted-foreground">ref {i.payment_ref}</span>
+                    {i.status === 'paid' && (
+                      <span className="text-xs text-muted-foreground">
+                        {i.paid_via === 'razorpay' ? 'Razorpay' : 'QR'}
+                        {i.payment_ref && ` · ref ${i.payment_ref}`}
+                      </span>
+                    )}
+                    {i.invoice_url && (
+                      <a href={i.invoice_url} target="_blank" rel="noreferrer" className="text-xs underline">
+                        Invoice {i.invoice_number}
+                      </a>
                     )}
                     {i.status === 'pending' && p.status === 'active' && (
                       <span className="ml-auto flex gap-2">
+                        {rzp && (
+                          <Button size="sm" variant="outline" onClick={() => sendCardLink(i.id)}>
+                            Card link
+                          </Button>
+                        )}
                         <Button size="sm" variant="outline" onClick={() => setAction({ kind: 'pay', plan: p, inst: i })}>
                           Mark paid
                         </Button>

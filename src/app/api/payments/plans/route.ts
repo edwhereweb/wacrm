@@ -15,6 +15,8 @@ import {
   installmentState,
   localNow,
 } from '@/lib/payments/schedule'
+import { invoiceUrl } from '@/lib/payments/invoice'
+import { isRazorpayConfigured } from '@/lib/payments/razorpay'
 
 /**
  * GET /api/payments/plans?status=active|completed|cancelled|all
@@ -32,7 +34,7 @@ export async function GET(request: Request) {
         `id, plan_label, total_amount, class_start_date, grace_days, status, is_custom, notes, created_at,
          contact:contacts(id, name, phone),
          course:payment_courses(id, title, currency),
-         installments:payment_installments(id, seq, amount, due_date, original_due_date, status, paid_at, payment_ref, extension_count)`,
+         installments:payment_installments(id, seq, amount, due_date, original_due_date, status, paid_at, payment_ref, extension_count, paid_via, invoice_number, razorpay_link_url)`,
       )
       .eq('account_id', accountId)
       .order('created_at', { ascending: false })
@@ -55,10 +57,17 @@ export async function GET(request: Request) {
         status: 'pending' | 'paid' | 'cancelled'
       }[]) ?? [])]
         .sort((a, b) => a.seq - b.seq)
-        .map((i) => ({ ...i, state: installmentState(i.status, i.due_date, today, grace) }))
+        .map((i) => ({
+          ...i,
+          state: installmentState(i.status, i.due_date, today, grace),
+          invoice_url:
+            i.status === 'paid' && (i as { invoice_number?: string | null }).invoice_number
+              ? invoiceUrl(i.id)
+              : null,
+        }))
       return { ...p, installments, grace_days_effective: grace }
     })
-    return NextResponse.json({ today, plans })
+    return NextResponse.json({ today, plans, razorpay_enabled: isRazorpayConfigured() })
   } catch (err) {
     return toErrorResponse(err)
   }

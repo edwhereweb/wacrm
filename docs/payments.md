@@ -1,4 +1,4 @@
-# Payments (course payment plans & reminders) — Phase 1
+# Payments (course payment plans & reminders) — Phases 1–2
 
 Tracks each student's course payment schedule and sends WhatsApp reminders.
 Payments are confirmed **manually** (static UPI QR), by a marketer.
@@ -50,7 +50,42 @@ along with the pending amount.
 6. **Extend**: agent+ can move a due date once per installment, up to 30
    days, with a mandatory reason. Audited in `payment_events`.
 
-## Not in Phase 1
+## Phase 2 — card links, auto-paid, invoices
 
-Razorpay / dynamic QR, PDF invoice, LMS suspend/restore, region-based
-notification, student-chosen payment day.
+Static QR stays the default. **Only for students who ask to pay by card**,
+a marketer clicks **Card link** on an installment: a Razorpay payment link is
+created (one per installment, partial payment off) and WhatsApped. When the
+student pays, Razorpay calls us and the installment is marked paid
+automatically — same path as *Mark paid* (invoice number, audit, plan
+completion, confirmation).
+
+Setup:
+
+1. Apply `071_payments_razorpay_invoices.sql`.
+2. Env: `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`.
+   Without the key the Card link button is hidden.
+3. Razorpay Dashboard → Webhooks: URL `https://<site>/api/webhooks/razorpay`,
+   event **`payment_link.paid`**, secret = `RAZORPAY_WEBHOOK_SECRET`.
+   A payment smaller than the installment is never auto-settled; it is
+   logged as `razorpay_amount_mismatch` for a human.
+4. Two more templates (Utility), approved in Meta:
+
+| Template name | Body | Header |
+| --- | --- | --- |
+| `payment_card_link` | `Hi {{1}}, pay your {{2}} installment of {{3}} by card/UPI here: {{4}}` | — |
+| `payment_invoice` | `Hi {{1}}, we received your payment of {{2}} for {{3}}. Your invoice is attached.` | DOCUMENT (sample PDF) |
+
+Invoices: every paid installment gets a number (`INV-YYMM-00001`, per-account
+counter). The PDF is generated on demand and served from
+`/api/payments/invoice/<id>.pdf?t=<signed token>` — the token (HMAC with
+`PAYMENTS_INVOICE_SECRET`, falling back to `ENCRYPTION_KEY`) is what lets
+WhatsApp fetch it without a login, and only for that installment once paid.
+`NEXT_PUBLIC_SITE_URL` must be set. If `payment_invoice` is not approved or
+fails, the plain `payment_received` text is sent instead. Seller name /
+address / GSTIN come from *Courses & plans → Invoice details*. Amounts print
+as "Rs." and non-Latin names as "?" (standard PDF fonts).
+
+## Not yet
+
+LMS suspend/restore (Phase 3), region-based notification, student-chosen
+payment day.

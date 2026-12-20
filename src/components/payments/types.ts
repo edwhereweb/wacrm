@@ -10,6 +10,9 @@ export interface TrackerInstallment {
   paid_at: string | null
   payment_ref: string | null
   extension_count: number
+  paid_via: 'manual' | 'razorpay' | null
+  invoice_number: string | null
+  invoice_url: string | null
 }
 
 export interface TrackerPlan {
