@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dialog'
 import { formatAmount, formatDisplayDate, type InstallmentState } from '@/lib/payments/schedule'
 import { NewPlanDialog } from './new-plan-dialog'
+import { PlanHistoryDialog, kindLabel } from './plan-history-dialog'
 import { api, fieldClass, type TrackerInstallment, type TrackerPlan } from './types'
 
 const STATE_LABEL: Record<InstallmentState, string> = {
@@ -47,6 +48,7 @@ export function PaymentsTracker() {
   const [action, setAction] = useState<Action | null>(null)
   const [newOpen, setNewOpen] = useState(false)
   const [rzp, setRzp] = useState(false)
+  const [history, setHistory] = useState<TrackerPlan | null>(null)
 
   const load = useCallback(async () => {
     try {
@@ -82,7 +84,23 @@ export function PaymentsTracker() {
 
   const needsAttention = (p: TrackerPlan) =>
     p.installments.some((i) => ['due_today', 'overdue', 'suspend_due'].includes(i.state))
-  const shown = (plans ?? []).filter((p) => filter === 'all' || needsAttention(p))
+  // Worst first: past grace, then overdue, then due today.
+  const urgency = (p: TrackerPlan) =>
+    p.installments.reduce((m, i) => Math.max(m, { suspend_due: 3, overdue: 2, due_today: 1 }[i.state as string] ?? 0), 0) +
+    (p.failed_reminders ? 0.5 : 0)
+  const shown = (plans ?? [])
+    .filter((p) => filter === 'all' || needsAttention(p) || !!p.failed_reminders)
+    .sort((a, b) => urgency(b) - urgency(a))
+
+  const retry = async (planId: string) => {
+    try {
+      const r = await api<{ reset: number }>(`/api/payments/plans/${planId}/retry`, { method: 'POST' })
+      toast.success(r.reset ? 'Will retry within 5 minutes' : 'Nothing to retry')
+      load()
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Failed')
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -132,13 +150,34 @@ export function PaymentsTracker() {
                       Course access suspended
                     </Badge>
                   )}
+                  {p.failed_reminders && (
+                    <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-destructive">
+                      <Badge variant="destructive">
+                        {p.failed_reminders.count} message{p.failed_reminders.count === 1 ? '' : 's'} failed
+                      </Badge>
+                      <span title={p.failed_reminders.error ?? ''}>
+                        {kindLabel(p.failed_reminders.kind)}: {(p.failed_reminders.error ?? 'unknown error').slice(0, 90)}
+                      </span>
+                      {p.status === 'active' && (
+                        <Button size="sm" variant="outline" onClick={() => retry(p.id)}>Retry</Button>
+                      )}
+                    </div>
+                  )}
                   {p.notes && <div className="mt-1 text-xs text-muted-foreground">{p.notes}</div>}
                 </div>
-                {p.status === 'active' && (
-                  <Button size="sm" variant="ghost" onClick={() => setAction({ kind: 'cancel', plan: p })}>
-                    Cancel plan
-                  </Button>
-                )}
+                <div className="flex flex-wrap gap-1">
+                  {p.contact?.phone && (
+                    <a href={`/inbox?phone=${encodeURIComponent(p.contact.phone)}`}>
+                      <Button size="sm" variant="outline">Open chat</Button>
+                    </a>
+                  )}
+                  <Button size="sm" variant="ghost" onClick={() => setHistory(p)}>History</Button>
+                  {p.status === 'active' && (
+                    <Button size="sm" variant="ghost" onClick={() => setAction({ kind: 'cancel', plan: p })}>
+                      Cancel plan
+                    </Button>
+                  )}
+                </div>
               </div>
               <div className="mt-3 divide-y divide-border rounded-lg border border-border">
                 {p.installments.map((i) => (
@@ -184,6 +223,11 @@ export function PaymentsTracker() {
       )}
 
       <NewPlanDialog open={newOpen} onOpenChange={setNewOpen} onCreated={load} />
+      <PlanHistoryDialog
+        planId={history?.id ?? null}
+        title={history ? `${history.contact?.name || history.contact?.phone || 'Student'} · ${history.course?.title ?? ''}` : ''}
+        onClose={() => setHistory(null)}
+      />
       <ActionDialog action={action} onClose={() => setAction(null)} onDone={load} />
     </div>
   )

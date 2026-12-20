@@ -21,7 +21,23 @@ export async function GET(request: Request) {
   }
 
   try {
-    const summary = await runReminderCycle(supabaseAdmin())
+    // ?dry_run=1 reports what would happen without touching anything;
+    // ?now=<ISO time> (dry run only) simulates another moment, e.g. to
+    // preview tomorrow's reminders against real data.
+    const params = new URL(request.url).searchParams
+    const dryRun = params.get('dry_run') === '1'
+    let now = new Date()
+    const nowParam = params.get('now')
+    if (nowParam) {
+      if (!dryRun) {
+        return NextResponse.json({ error: '`now` is only allowed with dry_run=1' }, { status: 400 })
+      }
+      now = new Date(nowParam)
+      if (Number.isNaN(now.getTime())) {
+        return NextResponse.json({ error: 'invalid `now`' }, { status: 400 })
+      }
+    }
+    const summary = await runReminderCycle(supabaseAdmin(), now, { dryRun })
     return NextResponse.json(summary)
   } catch (err) {
     console.error('[payments/cron]', err)
