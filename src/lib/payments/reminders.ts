@@ -8,8 +8,8 @@
 // claim atomic, so overlapping cron runs / retries never double-send.
 // A `failed` claim is retried on later cycles up to MAX_ATTEMPTS.
 //
-// `suspend_due` is only LOGGED in Phase 1 (no LMS call yet); Phase 3
-// will act on it to suspend course access.
+// `suspend_due` calls the LMS to suspend course access (lms-access.ts);
+// paying or extending restores it via restorePlanAccessIfCurrent().
 // ============================================================
 
 import type { SupabaseClient } from '@supabase/supabase-js';
@@ -29,6 +29,11 @@ import {
   sendPaymentTemplate,
   type PaymentTemplateKey,
 } from '@/lib/payments/notify';
+import {
+  LmsAccessError,
+  suspendPlanAccess,
+  sweepRestores,
+} from '@/lib/payments/lms-access';
 
 export const MAX_ATTEMPTS = 3;
 const BATCH = 200;
@@ -39,6 +44,8 @@ export interface CycleSummary {
   sent: number;
   failed: number;
   suspendDue: number;
+  accessSuspended: number;
+  accessRestored: number;
   classStart: number;
 }
 
@@ -54,6 +61,7 @@ interface PlanEmbed {
   status: string;
   grace_days: number | null;
   class_start_date: string;
+  access_suspended_at: string | null;
   contact: ContactRow | ContactRow[] | null;
   course: { title: string; currency: string } | { title: string; currency: string }[] | null;
 }
@@ -149,12 +157,17 @@ export async function runReminderCycle(
     sent: 0,
     failed: 0,
     suspendDue: 0,
+    accessSuspended: 0,
+    accessRestored: 0,
     classStart: 0,
   };
 
   const tz = process.env.PAYMENTS_TIMEZONE?.trim() || DEFAULT_TIMEZONE;
   const sendHour = Number(process.env.PAYMENTS_REMINDER_HOUR ?? '9');
   const { date: today, hour } = localNow(now, tz);
+  // Restores are not a message: retry them at any hour so a paid
+  // student is never kept locked out until 9am.
+  summary.accessRestored = await sweepRestores(db, now);
   if (hour < sendHour) return { ...summary, skipped: 'before_send_hour' };
 
   // Per-account default grace.
@@ -171,13 +184,13 @@ export async function runReminderCycle(
     .select(
       `id, account_id, plan_id, amount, due_date,
        plan:student_payment_plans!inner(
-         id, account_id, status, grace_days, class_start_date,
+         id, account_id, status, grace_days, class_start_date, access_suspended_at,
          contact:contacts(id, name, phone),
          course:payment_courses(title, currency)
        )`
     )
     .eq('status', 'pending')
-    .gte('due_date', addDays(today, -4))
+    .gte('due_date', addDays(today, -60))
     .lte('due_date', addDays(today, 2))
     .eq('plan.status', 'active')
     .order('due_date', { ascending: true })
@@ -195,20 +208,39 @@ export async function runReminderCycle(
     if (!kind) continue;
 
     if (kind === 'suspend_due') {
+      if (plan.access_suspended_at) continue; // already cut
       const claim = await claimEvent(db, {
         account_id: inst.account_id,
         plan_id: inst.plan_id,
         installment_id: inst.id,
-        kind,
+        // One claim (3 attempts) per day until the LMS call succeeds.
+        kind: `suspend_due:${today}`,
         due_date: inst.due_date,
-        status: 'sent',
+        status: 'pending',
       });
-      if (claim) {
+      if (!claim) continue;
+      summary.suspendDue++;
+      try {
+        const result = await suspendPlanAccess(
+          db,
+          inst.plan_id,
+          `Installment due ${inst.due_date} unpaid`
+        );
         await db
           .from('payment_events')
-          .update({ detail: { phase: 'logged_only', note: 'LMS suspend not wired yet' } })
+          .update({ status: 'sent', detail: result })
           .eq('id', claim.id);
-        summary.suspendDue++;
+        if (result.kind === 'changed') summary.accessSuspended++;
+      } catch (err) {
+        await settle(db, claim.id, {
+          status: 'failed',
+          error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+        });
+        // Bad key / missing scope will not fix itself: stop retrying.
+        if (err instanceof LmsAccessError && !err.retryable) {
+          await db.from('payment_events').update({ attempts: MAX_ATTEMPTS }).eq('id', claim.id);
+        }
+        summary.failed++;
       }
       continue;
     }

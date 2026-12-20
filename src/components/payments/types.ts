@@ -22,6 +22,7 @@ export interface TrackerPlan {
   class_start_date: string
   status: 'active' | 'completed' | 'cancelled'
   is_custom: boolean
+  access_suspended_at: string | null
   notes: string | null
   grace_days_effective: number
   contact: { id: string; name: string | null; phone: string | null } | null

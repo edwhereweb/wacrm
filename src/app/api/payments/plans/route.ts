@@ -31,7 +31,7 @@ export async function GET(request: Request) {
     let q = supabase
       .from('student_payment_plans')
       .select(
-        `id, plan_label, total_amount, class_start_date, grace_days, status, is_custom, notes, created_at,
+        `id, plan_label, total_amount, class_start_date, grace_days, status, is_custom, notes, created_at, access_suspended_at,
          contact:contacts(id, name, phone),
          course:payment_courses(id, title, currency),
          installments:payment_installments(id, seq, amount, due_date, original_due_date, status, paid_at, payment_ref, extension_count, paid_via, invoice_number, razorpay_link_url)`,

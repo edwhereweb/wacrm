@@ -10,6 +10,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 import { invoiceUrl } from '@/lib/payments/invoice'
+import { restorePlanAccessIfCurrent } from '@/lib/payments/lms-access'
 import { sendPaymentTemplate } from '@/lib/payments/notify'
 import { formatAmount } from '@/lib/payments/schedule'
 
@@ -101,6 +102,9 @@ export async function markInstallmentPaid(
       .update({ status: 'completed' })
       .eq('id', inst.plan_id)
   }
+
+  // Paying the overdue installment lifts the suspension (never throws).
+  await restorePlanAccessIfCurrent(db, inst.plan_id, input.actorId)
 
   const confirmation = await sendConfirmation(db, input, inst, invoiceNumber)
   return { ok: true, planCompleted, invoiceNumber, confirmation }

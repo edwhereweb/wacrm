@@ -85,7 +85,29 @@ fails, the plain `payment_received` text is sent instead. Seller name /
 address / GSTIN come from *Courses & plans → Invoice details*. Amounts print
 as "Rs." and non-Latin names as "?" (standard PDF fonts).
 
+## Phase 3 — suspend / restore LMS access
+
+Needs the LMS change (`edwhere-lms`, `docs/ACCESS-SUSPENSION.md`): deploy it,
+run `prisma db push`, and add the `enrollments:write` scope to the API key that
+WACRM uses (Settings → LMS integration). Then apply
+`072_payments_access_suspension.sql`.
+
+- Each course needs its **LMS course id** (Courses & plans). Without it the
+  course is flagged and overdue students are *not* suspended.
+- Once an installment is past its grace period, the cron calls
+  `POST {LMS}/api/v1/enrollments/suspend` (matched by phone/email). It keeps
+  trying every cycle (3 attempts a day) until the LMS confirms, so LMS
+  downtime cannot leave an overdue student with access. The plan then shows
+  *Course access suspended*; the learner sees a "payment pending" banner and
+  cannot re-buy the course. Progress is kept.
+- **Restore** is automatic: marking paid (manually or via Razorpay) or
+  extending a due date calls `/restore` as soon as **no** pending installment
+  is still overdue. If that call fails, the cron sweep retries every 5 minutes
+  (any hour), and a failure is audited as `access_restore_failed`.
+- Auth/scope errors (401/403) are not retried; fix the key and the next day's
+  attempt succeeds.
+
 ## Not yet
 
-LMS suspend/restore (Phase 3), region-based notification, student-chosen
-payment day.
+Region-based notification, student-chosen payment day, GST breakdown on
+invoices, Malayalam text in the PDF.

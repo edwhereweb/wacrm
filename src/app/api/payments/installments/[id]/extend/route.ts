@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { bad, isIsoDate, isUuid, readJson } from '@/lib/payments/api'
+import { supabaseAdmin } from '@/lib/automations/admin-client'
+import { restorePlanAccessIfCurrent } from '@/lib/payments/lms-access'
 import { validateExtension } from '@/lib/payments/schedule'
 
 /**
@@ -58,6 +60,8 @@ export async function POST(
       actor_id: userId,
       detail: { from: inst.due_date, to: body.new_due_date, reason },
     })
+    // An extension that makes the plan current again restores access.
+    await restorePlanAccessIfCurrent(supabaseAdmin(), inst.plan_id, userId)
     return NextResponse.json({ ok: true })
   } catch (err) {
     return toErrorResponse(err)

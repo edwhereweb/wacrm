@@ -24,7 +24,7 @@ const STATE_LABEL: Record<InstallmentState, string> = {
   upcoming: 'Upcoming',
   due_today: 'Due today',
   overdue: 'Overdue (grace)',
-  suspend_due: 'Access should be suspended',
+  suspend_due: 'Past grace period',
 }
 const STATE_VARIANT: Record<InstallmentState, 'default' | 'secondary' | 'destructive' | 'outline'> = {
   paid: 'secondary',
@@ -127,6 +127,11 @@ export function PaymentsTracker() {
                     {formatAmount(Number(p.total_amount), p.course?.currency)} · class starts{' '}
                     {formatDisplayDate(p.class_start_date)}
                   </div>
+                  {p.access_suspended_at && (
+                    <Badge variant="destructive" className="mt-1">
+                      Course access suspended
+                    </Badge>
+                  )}
                   {p.notes && <div className="mt-1 text-xs text-muted-foreground">{p.notes}</div>}
                 </div>
                 {p.status === 'active' && (

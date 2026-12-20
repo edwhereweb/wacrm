@@ -104,6 +104,11 @@ export function CoursesManager({ canManage }: { canManage: boolean }) {
       {(courses ?? []).map((c) => (
         <div key={c.id} className="rounded-xl border border-border p-4">
           <div className="font-medium">{c.title} <span className="text-sm text-muted-foreground">· list {formatAmount(Number(c.list_price), c.currency)}</span></div>
+          {!c.lms_course_id && (
+            <div className="mt-1 text-xs text-amber-600">
+              No LMS course id — overdue students&apos; access will NOT be suspended for this course.
+            </div>
+          )}
           <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
             {c.plans.map((p) => (
               <li key={p.id}>

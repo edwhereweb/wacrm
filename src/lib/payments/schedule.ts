@@ -126,7 +126,9 @@ export function clampGraceDays(value: number | null | undefined): number {
  *   1 day before   → reminder_d1
  *   due day        → reminder_due
  *   1..grace after → overdue_<n>
- *   grace+1 after  → suspend_due (access should be cut — Phase 3)
+ *   past grace     → suspend_due (EVERY later day too, so a day of LMS
+ *                    downtime can never leave an overdue student with
+ *                    access; the cron skips plans already suspended)
  *
  * Only the CURRENT day's kind is returned: a missed cron run does not
  * back-fill stale reminders.
@@ -143,7 +145,7 @@ export function reminderKindFor(
   if (days < 0) {
     const late = -days;
     if (late <= graceDays) return `overdue_${late}`;
-    if (late === graceDays + 1) return 'suspend_due';
+    return 'suspend_due';
   }
   return null;
 }

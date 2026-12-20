@@ -72,7 +72,9 @@ describe('reminderKindFor', () => {
     expect(reminderKindFor(due, '2027-01-11', 2)).toBe('overdue_1');
     expect(reminderKindFor(due, '2027-01-12', 2)).toBe('overdue_2');
     expect(reminderKindFor(due, '2027-01-13', 2)).toBe('suspend_due');
-    expect(reminderKindFor(due, '2027-01-14', 2)).toBeNull();
+    // Keeps asking once past grace, so a missed day still suspends.
+    expect(reminderKindFor(due, '2027-01-14', 2)).toBe('suspend_due');
+    expect(reminderKindFor(due, '2027-02-20', 2)).toBe('suspend_due');
   });
   it('grace 0 suspends the day after due', () => {
     expect(reminderKindFor(due, '2027-01-11', 0)).toBe('suspend_due');
