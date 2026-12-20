@@ -23,6 +23,7 @@ export interface TrackerPlan {
   status: 'active' | 'completed' | 'cancelled'
   is_custom: boolean
   access_suspended_at: string | null
+  failed_reminders: { count: number; kind: string; error: string | null; at: string } | null
   notes: string | null
   grace_days_effective: number
   contact: { id: string; name: string | null; phone: string | null } | null

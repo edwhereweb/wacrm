@@ -140,7 +140,33 @@ suspended students, next-7-days, and totals per course. *Export* downloads the
 month's (or all) installments as CSV (formula-safe). Month boundaries use
 `PAYMENTS_TIMEZONE`.
 
+## Phase 5 — follow-up tools and safe testing
+
+- **Tracker:** plans are sorted worst-first (past grace → overdue → due today).
+  Each plan has **Open chat** (inbox, searched by phone), **History** (every
+  reminder / payment / extension / suspension with status, channel and error)
+  and — when messages failed in the last 14 days — a red badge with the cause
+  and a **Retry** button. A failed reminder is retried automatically up to 3
+  times; after that it waits for **Retry** (fix the cause first: template not
+  approved, student has no email, LMS key…). The next cron run picks it up if
+  that reminder is still due today.
+- **Dry run:** `GET /api/payments/cron?dry_run=1` (same `x-cron-secret`) lists
+  what a real run *would* do — reminder, class-start and suspension actions,
+  with channel, masked phone and whether it was already handled — and changes
+  nothing (no claims, sends, suspends or restores; the send hour is ignored).
+  `&now=2027-01-10T06:00:00Z` (dry run only) simulates another moment, e.g.
+  tomorrow, against your real data.
+- **Test seed:** `scripts/payments-test-seed.mjs` creates a throwaway
+  "ZZ TEST" course and one plan per stage of the ladder for a contact, so the
+  end-to-end checklist can be run in minutes. Use a contact that is your own
+  phone/email — the real cron will message it. `--clean` removes it.
+
+```bash
+node --env-file=.env.local scripts/payments-test-seed.mjs --account <account_uuid> --contact <contact_uuid> [--lms-course <id>]
+```
+
 ## Not yet
 
 Per-student GST state (place of supply), student-chosen payment day, regional
-SMS/push channels.
+SMS/push channels, in-app notifications for staff (the notifications table is
+tied to conversation assignment).

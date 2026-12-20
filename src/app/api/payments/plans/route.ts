@@ -53,6 +53,27 @@ export async function GET(request: Request) {
       .maybeSingle()
     const today = localNow(new Date(), process.env.PAYMENTS_TIMEZONE?.trim() || DEFAULT_TIMEZONE).date
 
+    // Recent failed reminders per plan, so staff can see a student is NOT
+    // being reached (template not approved, no email, LMS down…).
+    const failures = new Map<string, { count: number; kind: string; error: string | null; at: string }>()
+    const planIds = (data ?? []).map((p) => p.id as string)
+    if (planIds.length) {
+      const since = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
+      const { data: failed } = await supabase
+        .from('payment_events')
+        .select('plan_id, kind, error, created_at')
+        .eq('account_id', accountId)
+        .eq('status', 'failed')
+        .in('plan_id', planIds)
+        .gte('created_at', since)
+        .order('created_at', { ascending: false })
+      for (const f of failed ?? []) {
+        const cur = failures.get(f.plan_id as string)
+        if (cur) cur.count++
+        else failures.set(f.plan_id as string, { count: 1, kind: f.kind as string, error: f.error as string | null, at: f.created_at as string })
+      }
+    }
+
     const plans = (data ?? []).map((p) => {
       const grace = clampGraceDays(p.grace_days ?? settings?.grace_days ?? null)
       const installments = [...((p.installments as {
@@ -68,7 +89,7 @@ export async function GET(request: Request) {
               ? invoiceUrl(i.id)
               : null,
         }))
-      return { ...p, installments, grace_days_effective: grace }
+      return { ...p, installments, grace_days_effective: grace, failed_reminders: failures.get(p.id) ?? null }
     })
     return NextResponse.json({ today, plans, razorpay_enabled: isRazorpayConfigured() })
   } catch (err) {

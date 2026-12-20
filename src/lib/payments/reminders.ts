@@ -49,6 +49,8 @@ export interface CycleSummary {
   accessSuspended: number;
   accessRestored: number;
   classStart: number;
+  /** Dry-run only. */
+  planned?: PlannedAction[];
 }
 
 interface ContactRow {
@@ -159,10 +161,56 @@ async function settle(
   if (error) console.error('[payments] event update failed:', error.message);
 }
 
+export interface PlannedAction {
+  type: 'reminder' | 'class_start' | 'suspend';
+  kind: string;
+  /** Masked: last 4 digits only. */
+  phone: string;
+  channel: 'whatsapp' | 'email' | 'lms';
+  dueDate: string | null;
+  /** A claim already exists, so a real run would skip it. */
+  alreadyHandled: boolean;
+}
+
+export interface CycleOptions {
+  /**
+   * Report what WOULD happen without claiming, sending, suspending or
+   * restoring anything. Lets you check the schedule against real data
+   * (use with a fake `now` to simulate a day) before it messages students.
+   */
+  dryRun?: boolean;
+}
+
+const maskPhone = (p: string | null) => {
+  const d = (p ?? '').replace(/\D/g, '');
+  return d.length > 4 ? `${'*'.repeat(d.length - 4)}${d.slice(-4)}` : '****';
+};
+
+/** Has a claim for this reminder already been recorded? (dry-run only) */
+async function claimExists(
+  db: SupabaseClient,
+  q: { planId: string; installmentId: string | null; kind: string; dueDate: string | null }
+): Promise<boolean> {
+  let query = db
+    .from('payment_events')
+    .select('id', { count: 'exact', head: true })
+    .eq('plan_id', q.planId)
+    .eq('kind', q.kind)
+    .in('status', ['pending', 'sent', 'failed']);
+  query = q.installmentId
+    ? query.eq('installment_id', q.installmentId).eq('due_date', q.dueDate as string)
+    : query.is('installment_id', null);
+  const { count } = await query;
+  return (count ?? 0) > 0;
+}
+
 export async function runReminderCycle(
   db: SupabaseClient,
-  now: Date = new Date()
+  now: Date = new Date(),
+  opts: CycleOptions = {}
 ): Promise<CycleSummary> {
+  const dryRun = !!opts.dryRun;
+  const planned: PlannedAction[] = [];
   const summary: CycleSummary = {
     scanned: 0,
     sent: 0,
@@ -178,8 +226,9 @@ export async function runReminderCycle(
   const { date: today, hour } = localNow(now, tz);
   // Restores are not a message: retry them at any hour so a paid
   // student is never kept locked out until 9am.
-  summary.accessRestored = await sweepRestores(db, now);
-  if (hour < sendHour) return { ...summary, skipped: 'before_send_hour' };
+  if (!dryRun) summary.accessRestored = await sweepRestores(db, now);
+  // A dry run ignores the send hour: it only reports, it never messages.
+  if (hour < sendHour && !dryRun) return { ...summary, skipped: 'before_send_hour' };
 
   // Per-account default grace.
   const { data: settingsRows } = await db
@@ -235,6 +284,19 @@ export async function runReminderCycle(
 
     if (kind === 'suspend_due') {
       if (plan.access_suspended_at) continue; // already cut
+      if (dryRun) {
+        planned.push({
+          type: 'suspend',
+          kind: `suspend_due:${today}`,
+          phone: maskPhone(one(plan.contact)?.phone ?? null),
+          channel: 'lms',
+          dueDate: inst.due_date,
+          alreadyHandled: await claimExists(db, {
+            planId: inst.plan_id, installmentId: inst.id, kind: `suspend_due:${today}`, dueDate: inst.due_date,
+          }),
+        });
+        continue;
+      }
       const claim = await claimEvent(db, {
         account_id: inst.account_id,
         plan_id: inst.plan_id,
@@ -275,6 +337,20 @@ export async function runReminderCycle(
     const course = one(plan.course);
     const templateKey = templateKeyFor(kind);
     if (!contact?.phone || !templateKey) continue;
+
+    if (dryRun) {
+      planned.push({
+        type: 'reminder',
+        kind,
+        phone: maskPhone(contact.phone),
+        channel: channelForPhone(contact.phone, settingsFor(inst.account_id).dialCodes),
+        dueDate: inst.due_date,
+        alreadyHandled: await claimExists(db, {
+          planId: inst.plan_id, installmentId: inst.id, kind, dueDate: inst.due_date,
+        }),
+      });
+      continue;
+    }
 
     const claim = await claimEvent(db, {
       account_id: inst.account_id,
@@ -331,7 +407,8 @@ export async function runReminderCycle(
     }
   }
 
-  await sendClassStartReminders(db, today, summary, settingsFor);
+  await sendClassStartReminders(db, today, summary, settingsFor, planned, dryRun);
+  if (dryRun) summary.planned = planned;
   return summary;
 }
 
@@ -340,7 +417,9 @@ async function sendClassStartReminders(
   db: SupabaseClient,
   today: string,
   summary: CycleSummary,
-  settingsFor: (accountId: string) => AccountSettings
+  settingsFor: (accountId: string) => AccountSettings,
+  planned: PlannedAction[],
+  dryRun: boolean
 ) {
   const { data: plans, error } = await db
     .from('student_payment_plans')
@@ -367,6 +446,19 @@ async function sendClassStartReminders(
     const contact = one(plan.contact);
     const course = one(plan.course);
     if (!contact?.phone) continue;
+    if (dryRun) {
+      planned.push({
+        type: 'class_start',
+        kind: 'class_start',
+        phone: maskPhone(contact.phone),
+        channel: channelForPhone(contact.phone, settingsFor(plan.account_id).dialCodes),
+        dueDate: plan.class_start_date,
+        alreadyHandled: await claimExists(db, {
+          planId: plan.id, installmentId: null, kind: 'class_start', dueDate: null,
+        }),
+      });
+      continue;
+    }
     const claim = await claimEvent(db, {
       account_id: plan.account_id,
       plan_id: plan.id,
