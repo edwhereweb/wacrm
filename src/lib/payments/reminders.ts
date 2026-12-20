@@ -1,0 +1,321 @@
+// ============================================================
+// Reminder cycle — driven by /api/payments/cron (every ~5 min).
+//
+// For each pending installment of an active plan we ask
+// reminderKindFor() which reminder (if any) applies TODAY in the
+// business timezone, then CLAIM it by inserting a payment_events row.
+// The partial unique index (installment, kind, due_date) makes the
+// claim atomic, so overlapping cron runs / retries never double-send.
+// A `failed` claim is retried on later cycles up to MAX_ATTEMPTS.
+//
+// `suspend_due` is only LOGGED in Phase 1 (no LMS call yet); Phase 3
+// will act on it to suspend course access.
+// ============================================================
+
+import type { SupabaseClient } from '@supabase/supabase-js';
+
+import { isUniqueViolation } from '@/lib/contacts/dedupe';
+import {
+  addDays,
+  clampGraceDays,
+  DEFAULT_TIMEZONE,
+  formatAmount,
+  formatDisplayDate,
+  localNow,
+  reminderKindFor,
+  type ReminderKind,
+} from '@/lib/payments/schedule';
+import {
+  sendPaymentTemplate,
+  type PaymentTemplateKey,
+} from '@/lib/payments/notify';
+
+export const MAX_ATTEMPTS = 3;
+const BATCH = 200;
+
+export interface CycleSummary {
+  skipped?: 'before_send_hour';
+  scanned: number;
+  sent: number;
+  failed: number;
+  suspendDue: number;
+  classStart: number;
+}
+
+interface ContactRow {
+  id: string;
+  name: string | null;
+  phone: string | null;
+}
+
+interface PlanEmbed {
+  id: string;
+  account_id: string;
+  status: string;
+  grace_days: number | null;
+  class_start_date: string;
+  contact: ContactRow | ContactRow[] | null;
+  course: { title: string; currency: string } | { title: string; currency: string }[] | null;
+}
+
+interface InstallmentRow {
+  id: string;
+  account_id: string;
+  plan_id: string;
+  amount: number | string;
+  due_date: string;
+  plan: PlanEmbed | PlanEmbed[] | null;
+}
+
+function one<T>(v: T | T[] | null | undefined): T | null {
+  return Array.isArray(v) ? (v[0] ?? null) : (v ?? null);
+}
+
+export function templateKeyFor(kind: ReminderKind): PaymentTemplateKey | null {
+  if (kind === 'suspend_due') return null;
+  if (kind.startsWith('overdue_')) return 'overdue';
+  return kind as 'reminder_d2' | 'reminder_d1' | 'reminder_due';
+}
+
+type Claim = { id: string } | null;
+
+async function claimEvent(
+  db: SupabaseClient,
+  row: {
+    account_id: string;
+    plan_id: string;
+    installment_id: string | null;
+    kind: string;
+    due_date: string | null;
+    status: 'pending' | 'sent';
+  }
+): Promise<Claim> {
+  const { data, error } = await db
+    .from('payment_events')
+    .insert(row)
+    .select('id')
+    .single();
+  if (!error && data) return { id: data.id as string };
+  if (!isUniqueViolation(error)) {
+    console.error('[payments] claim failed:', (error as { message?: string })?.message);
+    return null;
+  }
+
+  // Already claimed: retry only a previously FAILED send, once per cycle.
+  let q = db
+    .from('payment_events')
+    .select('id, status, attempts')
+    .eq('plan_id', row.plan_id)
+    .eq('kind', row.kind);
+  q = row.installment_id
+    ? q.eq('installment_id', row.installment_id).eq('due_date', row.due_date as string)
+    : q.is('installment_id', null);
+  const { data: existing } = await q.maybeSingle();
+  if (
+    !existing ||
+    existing.status !== 'failed' ||
+    (existing.attempts as number) >= MAX_ATTEMPTS
+  ) {
+    return null;
+  }
+  const { data: won } = await db
+    .from('payment_events')
+    .update({
+      status: 'pending',
+      attempts: (existing.attempts as number) + 1,
+      error: null,
+    })
+    .eq('id', existing.id)
+    .eq('status', 'failed')
+    .select('id');
+  return won && won.length > 0 ? { id: existing.id as string } : null;
+}
+
+async function settle(
+  db: SupabaseClient,
+  eventId: string,
+  patch: { status: 'sent' | 'failed'; message_id?: string; error?: string }
+) {
+  const { error } = await db.from('payment_events').update(patch).eq('id', eventId);
+  if (error) console.error('[payments] event update failed:', error.message);
+}
+
+export async function runReminderCycle(
+  db: SupabaseClient,
+  now: Date = new Date()
+): Promise<CycleSummary> {
+  const summary: CycleSummary = {
+    scanned: 0,
+    sent: 0,
+    failed: 0,
+    suspendDue: 0,
+    classStart: 0,
+  };
+
+  const tz = process.env.PAYMENTS_TIMEZONE?.trim() || DEFAULT_TIMEZONE;
+  const sendHour = Number(process.env.PAYMENTS_REMINDER_HOUR ?? '9');
+  const { date: today, hour } = localNow(now, tz);
+  if (hour < sendHour) return { ...summary, skipped: 'before_send_hour' };
+
+  // Per-account default grace.
+  const { data: settingsRows } = await db
+    .from('payment_settings')
+    .select('account_id, grace_days');
+  const accountGrace = new Map<string, number>(
+    (settingsRows ?? []).map((s) => [s.account_id as string, s.grace_days as number])
+  );
+
+  // Window: 2 days ahead … (max grace 3 + 1 suspend day) behind.
+  const { data: installments, error } = await db
+    .from('payment_installments')
+    .select(
+      `id, account_id, plan_id, amount, due_date,
+       plan:student_payment_plans!inner(
+         id, account_id, status, grace_days, class_start_date,
+         contact:contacts(id, name, phone),
+         course:payment_courses(title, currency)
+       )`
+    )
+    .eq('status', 'pending')
+    .gte('due_date', addDays(today, -4))
+    .lte('due_date', addDays(today, 2))
+    .eq('plan.status', 'active')
+    .order('due_date', { ascending: true })
+    .limit(BATCH);
+  if (error) throw new Error(`payments cycle query failed: ${error.message}`);
+
+  for (const inst of (installments ?? []) as unknown as InstallmentRow[]) {
+    summary.scanned++;
+    const plan = one(inst.plan);
+    if (!plan || plan.status !== 'active') continue;
+    const grace = clampGraceDays(
+      plan.grace_days ?? accountGrace.get(inst.account_id) ?? null
+    );
+    const kind = reminderKindFor(inst.due_date, today, grace);
+    if (!kind) continue;
+
+    if (kind === 'suspend_due') {
+      const claim = await claimEvent(db, {
+        account_id: inst.account_id,
+        plan_id: inst.plan_id,
+        installment_id: inst.id,
+        kind,
+        due_date: inst.due_date,
+        status: 'sent',
+      });
+      if (claim) {
+        await db
+          .from('payment_events')
+          .update({ detail: { phase: 'logged_only', note: 'LMS suspend not wired yet' } })
+          .eq('id', claim.id);
+        summary.suspendDue++;
+      }
+      continue;
+    }
+
+    const contact = one(plan.contact);
+    const course = one(plan.course);
+    const templateKey = templateKeyFor(kind);
+    if (!contact?.phone || !templateKey) continue;
+
+    const claim = await claimEvent(db, {
+      account_id: inst.account_id,
+      plan_id: inst.plan_id,
+      installment_id: inst.id,
+      kind,
+      due_date: inst.due_date,
+      status: 'pending',
+    });
+    if (!claim) continue;
+
+    try {
+      const sent = await sendPaymentTemplate(db, {
+        accountId: inst.account_id,
+        phone: contact.phone,
+        contactName: contact.name,
+        template: templateKey,
+        bodyParams: [
+          contact.name?.trim() || 'there',
+          course?.title ?? 'your course',
+          formatAmount(Number(inst.amount), course?.currency ?? 'INR'),
+          formatDisplayDate(inst.due_date),
+        ],
+      });
+      await settle(db, claim.id, { status: 'sent', message_id: sent.messageId });
+      summary.sent++;
+    } catch (err) {
+      await settle(db, claim.id, {
+        status: 'failed',
+        error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+      });
+      summary.failed++;
+    }
+  }
+
+  await sendClassStartReminders(db, today, summary);
+  return summary;
+}
+
+/** "Class starts in 2 days" — one per plan. */
+async function sendClassStartReminders(
+  db: SupabaseClient,
+  today: string,
+  summary: CycleSummary
+) {
+  const { data: plans, error } = await db
+    .from('student_payment_plans')
+    .select(
+      `id, account_id, class_start_date,
+       contact:contacts(id, name, phone),
+       course:payment_courses(title, currency)`
+    )
+    .eq('status', 'active')
+    .eq('class_start_date', addDays(today, 2))
+    .limit(BATCH);
+  if (error) {
+    console.error('[payments] class-start query failed:', error.message);
+    return;
+  }
+
+  for (const plan of (plans ?? []) as unknown as Array<{
+    id: string;
+    account_id: string;
+    class_start_date: string;
+    contact: ContactRow | ContactRow[] | null;
+    course: { title: string } | { title: string }[] | null;
+  }>) {
+    const contact = one(plan.contact);
+    const course = one(plan.course);
+    if (!contact?.phone) continue;
+    const claim = await claimEvent(db, {
+      account_id: plan.account_id,
+      plan_id: plan.id,
+      installment_id: null,
+      kind: 'class_start',
+      due_date: null,
+      status: 'pending',
+    });
+    if (!claim) continue;
+    try {
+      const sent = await sendPaymentTemplate(db, {
+        accountId: plan.account_id,
+        phone: contact.phone,
+        contactName: contact.name,
+        template: 'class_start',
+        bodyParams: [
+          contact.name?.trim() || 'there',
+          course?.title ?? 'your course',
+          formatDisplayDate(plan.class_start_date),
+        ],
+      });
+      await settle(db, claim.id, { status: 'sent', message_id: sent.messageId });
+      summary.classStart++;
+    } catch (err) {
+      await settle(db, claim.id, {
+        status: 'failed',
+        error: (err instanceof Error ? err.message : String(err)).slice(0, 500),
+      });
+      summary.failed++;
+    }
+  }
+}

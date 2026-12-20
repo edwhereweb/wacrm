@@ -53,3 +53,12 @@ jobs:
             "${APP_URL%/}/api/flows/cron")
           echo "HTTP $code"; cat /tmp/out.txt; echo
           [ "$code" = "200" ]
+
+      - name: Run payments cron
+        if: ${{ !cancelled() }}
+        run: |
+          code=$(curl -sS --max-time 120 -o /tmp/out.txt -w '%{http_code}' \
+            -H "x-cron-secret: $CRON_SECRET" \
+            "${APP_URL%/}/api/payments/cron")
+          echo "HTTP $code"; cat /tmp/out.txt; echo
+          [ "$code" = "200" ]
