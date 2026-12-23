@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMediaPath, MEDIA_MAX_BYTES_BY_KIND } from "./upload-media";
+import { buildMediaPath, MEDIA_MAX_BYTES_BY_KIND, buildSharedMediaPath, hashMedia, isAlreadyUploaded } from "./upload-media";
 
 const ACCOUNT = "11111111-2222-3333-4444-555555555555";
 
@@ -53,5 +53,24 @@ describe("MEDIA_MAX_BYTES_BY_KIND", () => {
     expect(MEDIA_MAX_BYTES_BY_KIND.video).toBe(16 * 1024 * 1024);
     expect(MEDIA_MAX_BYTES_BY_KIND.audio).toBe(16 * 1024 * 1024);
     expect(MEDIA_MAX_BYTES_BY_KIND.document).toBe(16 * 1024 * 1024);
+  });
+});
+
+describe("shared media paths", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text).buffer as ArrayBuffer;
+
+  it("gives the same file the same path, and a changed file another", async () => {
+    const one = buildSharedMediaPath("a", "Flyer.pdf", (await hashMedia(bytes("v1")))!);
+    const again = buildSharedMediaPath("a", "Flyer.pdf", (await hashMedia(bytes("v1")))!);
+    const edited = buildSharedMediaPath("a", "Flyer.pdf", (await hashMedia(bytes("v2")))!);
+    expect(again).toBe(one);
+    expect(edited).not.toBe(one);
+    expect(one).toMatch(/^account-a\/sha-[0-9a-f]{32}\/Flyer\.pdf$/);
+  });
+
+  it("treats only an existing object as already uploaded", () => {
+    expect(isAlreadyUploaded({ message: "The resource already exists" })).toBe(true);
+    expect(isAlreadyUploaded({ message: "Duplicate", statusCode: "409" })).toBe(true);
+    expect(isAlreadyUploaded({ message: "mime type not supported", statusCode: "415" })).toBe(false);
   });
 });

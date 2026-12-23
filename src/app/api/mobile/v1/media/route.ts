@@ -6,7 +6,12 @@
 import { requireRole } from '@/lib/auth/account'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { mediaStorage } from '@/lib/storage/media-store'
-import { buildMediaPath, MEDIA_MAX_BYTES_BY_KIND } from '@/lib/storage/upload-media'
+import {
+  buildSharedMediaPath,
+  hashMedia,
+  isAlreadyUploaded,
+  MEDIA_MAX_BYTES_BY_KIND,
+} from '@/lib/storage/upload-media'
 import { limitUser } from '@/lib/mobile/inbox'
 import { MobileError, ok, toMobileErrorResponse } from '@/lib/mobile/respond'
 
@@ -33,14 +38,19 @@ export async function POST(request: Request) {
 
     // Service role because the caller is verified above and the path is forced
     // under their own account; the bucket still enforces its MIME allow-list.
-    const path = buildMediaPath(accountId, file.name || `upload.${file.type.split('/')[1] ?? 'bin'}`)
+    const bytes = await file.arrayBuffer()
+    const path = buildSharedMediaPath(
+      accountId,
+      file.name || `upload.${file.type.split('/')[1] ?? 'bin'}`,
+      (await hashMedia(bytes))!,
+    )
     const storage = mediaStorage(supabaseAdmin().storage).from('chat-media')
-    const { error } = await storage.upload(path, Buffer.from(await file.arrayBuffer()), {
+    const { error } = await storage.upload(path, Buffer.from(bytes), {
       cacheControl: '3600',
       upsert: false,
       contentType: file.type,
     })
-    if (error) {
+    if (error && !isAlreadyUploaded(error)) {
       // Bucket rejections (wrong type) are the caller's problem, not a 500.
       throw new MobileError('VALIDATION', `Upload rejected: ${error.message}`, 400)
     }

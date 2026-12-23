@@ -18,7 +18,7 @@ the files and their URLs move.
   {
     "AllowedOrigins": ["https://crm.yourdomain.com"],
     "AllowedMethods": ["GET", "PUT", "HEAD"],
-    "AllowedHeaders": ["content-type"]
+    "AllowedHeaders": ["content-type", "if-none-match"]
   }
 ]
 ```
