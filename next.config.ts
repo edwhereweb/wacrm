@@ -19,6 +19,11 @@ const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
  *     deny them. A supply-chain compromise or a forgotten plugin
  *     can't silently opt back in.
  */
+// R2 media origins (docs/r2-media.md). Empty when R2 isn't configured.
+const R2_ORIGINS = process.env.R2_PUBLIC_URL
+  ? ` ${new URL(process.env.R2_PUBLIC_URL).origin} https://*.r2.cloudflarestorage.com`
+  : "";
+
 const SECURITY_HEADERS = [
   {
     key: "Strict-Transport-Security",
@@ -51,11 +56,11 @@ const SECURITY_HEADERS = [
       "img-src 'self' data: blob: https:",
       // Outbound media previews (blob: from MediaRecorder + file picker)
       // and Supabase public-bucket audio/video the inbox renders.
-      "media-src 'self' blob: https://*.supabase.co",
+      `media-src 'self' blob: https://*.supabase.co${R2_ORIGINS}`,
       "font-src 'self' data:",
       // Supabase REST + realtime (WSS). All Meta API calls happen
       // server-side, so graph.facebook.com does not belong here.
-      "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+      `connect-src 'self' https://*.supabase.co wss://*.supabase.co${R2_ORIGINS}`,
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

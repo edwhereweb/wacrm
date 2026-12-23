@@ -86,6 +86,26 @@ export interface UploadAccountMediaResult {
   path: string;
 }
 
+interface MediaApiResponse {
+  provider: "r2" | "supabase";
+  uploadUrl?: string;
+  headers?: Record<string, string>;
+  publicUrl?: string;
+  path?: string;
+  error?: string;
+}
+
+async function mediaApi(method: "POST" | "DELETE", body: object): Promise<MediaApiResponse> {
+  const res = await fetch("/api/media", {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json()) as MediaApiResponse;
+  if (!res.ok) throw new Error(data.error ?? `Upload failed (${res.status})`);
+  return data;
+}
+
 /**
  * Upload a file to an account-scoped Storage bucket and return its public
  * URL. Throws with a user-facing message on auth / account-resolution /
@@ -120,6 +140,24 @@ export async function uploadAccountMedia(
     throw new Error(t("upload.accountUnresolved"));
   }
 
+  // With R2 configured the server hands out a presigned URL; otherwise it
+  // says so and the upload goes to Supabase Storage.
+  const target = await mediaApi("POST", {
+    bucket,
+    fileName: file.name,
+    contentType: file.type,
+    size: file.size,
+  });
+  if (target.provider === "r2") {
+    const res = await fetch(target.uploadUrl!, {
+      method: "PUT",
+      headers: target.headers,
+      body: file,
+    });
+    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    return { publicUrl: target.publicUrl!, path: target.path! };
+  }
+
   const path = buildMediaPath(profile.account_id as string, file.name);
   const { error: upErr } = await supabase.storage.from(bucket).upload(path, file, {
     cacheControl: "3600",
@@ -149,6 +187,11 @@ export async function deleteAccountMedia(
   bucket: string,
   path: string,
 ): Promise<void> {
+  const target = await mediaApi("DELETE", { bucket, path });
+  // A file staged before the switch to R2 can't reach here: deletes only
+  // happen for uploads made moments ago.
+  if (target.provider === "r2") return;
+
   const supabase = createClient();
   const { error } = await supabase.storage.from(bucket).remove([path]);
   if (error) throw new Error(error.message);
