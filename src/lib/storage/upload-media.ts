@@ -79,6 +79,40 @@ export function buildMediaPath(
   return `${dir}/${stamp}${safeBase}.${ext}`;
 }
 
+/**
+ * Object path for an upload, keyed on the file's content: the same bytes
+ * under the same name always land on the same object, so sending one
+ * flyer to a hundred people stores it once. The hash is a folder, which
+ * keeps the download name clean.
+ *
+ * Because objects are shared between messages, uploaded media must never
+ * be deleted just because one draft or send was abandoned.
+ */
+export function buildSharedMediaPath(
+  accountId: string,
+  fileName: string,
+  hash: string,
+): string {
+  return buildMediaPath(accountId, fileName, null, `sha-${hash}`);
+}
+
+/**
+ * First 128 bits of the SHA-256 as hex, or null where Web Crypto is
+ * missing (a browser on a plain-http origin).
+ */
+export async function hashMedia(data: ArrayBuffer): Promise<string | null> {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest).slice(0, 16), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+/** True when a Supabase upload failed only because the object is there. */
+export function isAlreadyUploaded(error: { message: string; statusCode?: string }): boolean {
+  return error.statusCode === "409" || /already exists/i.test(error.message);
+}
+
 export interface UploadAccountMediaResult {
   /** Public URL Meta can fetch at send time. */
   publicUrl: string;
@@ -95,9 +129,9 @@ interface MediaApiResponse {
   error?: string;
 }
 
-async function mediaApi(method: "POST" | "DELETE", body: object): Promise<MediaApiResponse> {
+async function mediaApi(body: object): Promise<MediaApiResponse> {
   const res = await fetch("/api/media", {
-    method,
+    method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
@@ -140,13 +174,16 @@ export async function uploadAccountMedia(
     throw new Error(t("upload.accountUnresolved"));
   }
 
+  const hash = await hashMedia(await file.arrayBuffer());
+
   // With R2 configured the server hands out a presigned URL; otherwise it
   // says so and the upload goes to Supabase Storage.
-  const target = await mediaApi("POST", {
+  const target = await mediaApi({
     bucket,
     fileName: file.name,
     contentType: file.type,
     size: file.size,
+    hash,
   });
   if (target.provider === "r2") {
     const res = await fetch(target.uploadUrl!, {
@@ -154,45 +191,25 @@ export async function uploadAccountMedia(
       headers: target.headers,
       body: file,
     });
-    if (!res.ok) throw new Error(`Upload failed (${res.status})`);
+    // 412: this exact file is already there.
+    if (!res.ok && res.status !== 412) throw new Error(`Upload failed (${res.status})`);
     return { publicUrl: target.publicUrl!, path: target.path! };
   }
 
-  const path = buildMediaPath(profile.account_id as string, file.name);
+  const accountId = profile.account_id as string;
+  const path = hash
+    ? buildSharedMediaPath(accountId, file.name, hash)
+    : buildMediaPath(accountId, file.name);
   const { error: upErr } = await supabase.storage.from(bucket).upload(path, file, {
     cacheControl: "3600",
     upsert: false,
     contentType: file.type,
   });
-  if (upErr) throw new Error(upErr.message);
+  if (upErr && !isAlreadyUploaded(upErr)) throw new Error(upErr.message);
 
   const {
     data: { publicUrl },
   } = supabase.storage.from(bucket).getPublicUrl(path);
 
   return { publicUrl, path };
-}
-
-/**
- * Delete a previously-uploaded object. Used to GC media that was staged
- * (uploaded) but never sent — a cancelled draft or a failed Meta send —
- * so abandoned attachments don't accumulate in the public bucket. The
- * DELETE is gated by the same account-scoped RLS policy as the upload,
- * so a caller can only remove objects under their own account folder.
- *
- * Best-effort: callers fire-and-forget and swallow errors (a missed
- * delete is a storage nit, not something to surface to the user).
- */
-export async function deleteAccountMedia(
-  bucket: string,
-  path: string,
-): Promise<void> {
-  const target = await mediaApi("DELETE", { bucket, path });
-  // A file staged before the switch to R2 can't reach here: deletes only
-  // happen for uploads made moments ago.
-  if (target.provider === "r2") return;
-
-  const supabase = createClient();
-  const { error } = await supabase.storage.from(bucket).remove([path]);
-  if (error) throw new Error(error.message);
 }

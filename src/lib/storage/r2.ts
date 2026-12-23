@@ -106,15 +106,11 @@ export async function r2Put(
   if (!res.ok) throw new Error(`R2 upload failed (${res.status})`);
 }
 
-export async function r2Delete(config: R2Config, key: string): Promise<void> {
-  const res = await client(config).fetch(objectUrl(config, key), { method: "DELETE" });
-  if (!res.ok && res.status !== 404) throw new Error(`R2 delete failed (${res.status})`);
-}
-
 /**
  * A 5-minute URL the browser can PUT one file to. Type and length are
  * part of the signature, so it can't be reused for a bigger or different
- * kind of file. Uploading direct keeps large files off the app server
+ * kind of file, and `if-none-match` stops it replacing an existing
+ * object (R2 answers 412). Uploading direct keeps large files off the app server
  * (Vercel caps request bodies at 4.5 MB).
  */
 export async function r2PresignPut(
@@ -127,9 +123,16 @@ export async function r2PresignPut(
   url.searchParams.set("X-Amz-Expires", "300");
   const signed = await client(config).sign(url.toString(), {
     method: "PUT",
-    headers: { "content-type": contentType, "content-length": String(size) },
+    headers: {
+      "content-type": contentType,
+      "content-length": String(size),
+      "if-none-match": "*",
+    },
     aws: { signQuery: true, allHeaders: true },
   });
   // The browser sets Content-Length itself.
-  return { uploadUrl: signed.url, headers: { "content-type": contentType } };
+  return {
+    uploadUrl: signed.url,
+    headers: { "content-type": contentType, "if-none-match": "*" },
+  };
 }

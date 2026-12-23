@@ -52,7 +52,7 @@ describe("R2 media storage", () => {
   it("signs type and length into the upload URL", async () => {
     const { uploadUrl } = await r2PresignPut(config, "chat-media/a.jpg", "image/jpeg", 10);
     const params = new URL(uploadUrl).searchParams;
-    expect(params.get("X-Amz-SignedHeaders")).toBe("content-length;content-type;host");
+    expect(params.get("X-Amz-SignedHeaders")).toBe("content-length;content-type;host;if-none-match");
     expect(params.get("X-Amz-Expires")).toBe("300");
   });
 });
