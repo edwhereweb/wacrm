@@ -264,6 +264,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
   }
 
+  // The 200 below is final: Meta never resends an acknowledged event, and
+  // the processing runs after it. So if the database is refusing requests
+  // (quota restriction, outage), say so now and let Meta retry — it keeps
+  // trying for up to 7 days.
+  if (!(await isDatabaseAvailable())) {
+    return NextResponse.json({ error: 'Temporarily unavailable' }, { status: 503 })
+  }
+
   // Process AFTER the response so we ack Meta within their ~20s timeout
   // (a slow ack triggers Meta retries + duplicate inserts), while still
   // guaranteeing the work runs to completion.
@@ -287,6 +295,28 @@ export async function POST(request: Request) {
   })
 
   return NextResponse.json({ status: 'received' }, { status: 200 })
+}
+
+/** How long the pre-ack check may take; Meta gives up at about 20s. */
+const DB_CHECK_TIMEOUT_MS = 5_000
+
+async function isDatabaseAvailable(): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const { error } = await Promise.race([
+      supabaseAdmin().from('whatsapp_config').select('id').limit(1),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('timed out')), DB_CHECK_TIMEOUT_MS)
+      }),
+    ])
+    if (!error) return true
+    console.error('[webhook] database unavailable, asking Meta to retry:', error.message)
+  } catch (error) {
+    console.error('[webhook] database unavailable, asking Meta to retry:', error)
+  } finally {
+    clearTimeout(timer)
+  }
+  return false
 }
 
 async function resolveAccountForPhoneNumber(

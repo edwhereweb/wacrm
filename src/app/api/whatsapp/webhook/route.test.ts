@@ -38,6 +38,8 @@ const h = vi.hoisted(() => ({
     contactInserts: [] as Record<string, unknown>[],
     /** Patches applied to an existing `contacts` row. */
     contactUpdates: [] as Record<string, unknown>[],
+    /** Error the pre-ack database check resolves with, if any. */
+    dbCheckError: null as { message: string } | null,
     whatsappConfigLookups: [] as { columns: string; value: unknown }[],
     /** broadcast_recipients row the status webhook targets. */
     broadcastRecipient: null as { id: string; status: string } | null,
@@ -62,6 +64,9 @@ vi.mock('@supabase/supabase-js', () => ({
         case 'whatsapp_config':
           return {
             select: (columns: string) => ({
+              // The pre-ack availability check.
+              limit: () =>
+                Promise.resolve({ data: [], error: h.state.dbCheckError }),
               eq: (_column: string, value: unknown) => {
                 h.state.whatsappConfigLookups.push({ columns, value })
                 return Promise.resolve({
@@ -362,6 +367,7 @@ async function runStatusWebhook(status: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  h.state.dbCheckError = null
   h.state.messageUpsertResult = [{ id: 'msg-1' }]
   h.state.firstInboundUnclaimed = true
   h.state.firstInboundClaims = 0
@@ -1171,5 +1177,19 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+describe('inbound webhook: database unavailable', () => {
+  it('answers 503 and processes nothing, so Meta retries', async () => {
+    h.state.dbCheckError = { message: 'exceed_storage_size_quota' }
+    h.state.afterCallbacks.length = 0
+
+    const res = (await POST(inboundRequest())) as unknown as {
+      init?: { status?: number }
+    }
+
+    expect(res.init?.status).toBe(503)
+    expect(h.state.afterCallbacks).toHaveLength(0)
   })
 })
